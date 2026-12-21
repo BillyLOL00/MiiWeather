@@ -10,15 +10,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     container:
-      image: devkitpro/devkitppc:latest
+      image: wiiuenv/devkitppc:latest
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
-
-      - name: Install Wii U Libraries
-        run: |
-          dkp-pacman -Syu --noconfirm wiiu-dev wiiu-sdl2 wiiu-sdl2_mixer wiiu-sdl2_ttf wiiu-curl
 
       - name: Compile MiiWeather.wuhb
         run: |
