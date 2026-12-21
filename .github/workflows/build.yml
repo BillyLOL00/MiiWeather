@@ -1,0 +1,33 @@
+name: Build MiiWeather (.wuhb)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitppc:latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Install Wii U Libraries
+        run: |
+          dkp-pacman -Syu --noconfirm wiiu-dev wiiu-sdl2 wiiu-sdl2_mixer wiiu-sdl2_ttf wiiu-curl
+
+      - name: Compile MiiWeather.wuhb
+        run: |
+          mkdir build && cd build
+          /opt/devkitpro/portlibs/wiiu/bin/powerpc-eabi-cmake ..
+          make -j$(nproc)
+
+      - name: Upload MiiWeather.wuhb Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiiWeather-wuhb
+          path: build/MiiWeather.wuhb
