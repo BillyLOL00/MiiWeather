@@ -72,8 +72,8 @@ inline UnifiedInput PollAllControllers(VPADStatus* outVpad = nullptr, KPADStatus
                 if (trig & WPAD_CLASSIC_BUTTON_RIGHT)  in.right = true;
                 if (trig & WPAD_CLASSIC_BUTTON_A)      in.btnA = true;
                 if (trig & WPAD_CLASSIC_BUTTON_Y)      in.btnY = true;
-                if (trig & WPAD_CLASSIC_TRIGGER_L)     in.btnL = true;
-                if (trig & WPAD_CLASSIC_TRIGGER_R)     in.btnR = true;
+                if (trig & WPAD_CLASSIC_BUTTON_L)      in.btnL = true;
+                if (trig & WPAD_CLASSIC_BUTTON_R)      in.btnR = true;
             }
         }
     }
