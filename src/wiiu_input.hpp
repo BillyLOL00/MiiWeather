@@ -191,7 +191,6 @@ inline void ShowNativeWiiUError(SDL_Renderer* renderer, const char16_t* errorTit
     nn::erreula::AppearArg appearArg{};
     appearArg.errorArg.errorType = nn::erreula::ErrorType::Message;
     appearArg.errorArg.renderTarget = nn::erreula::RenderTarget::Both;
-    appearArg.errorArg.controllerType = nn::erreula::ControllerType::All;
     appearArg.errorArg.errorTitle = errorTitle;
     appearArg.errorArg.errorMessage = errorMessage;
     appearArg.errorArg.button1Label = u"OK";
@@ -207,9 +206,9 @@ inline void ShowNativeWiiUError(SDL_Renderer* renderer, const char16_t* errorTit
         info.kpad[0] = &kpad;
         nn::erreula::Calc(info);
 
-        if (nn::erreula::IsDecideSelectButtonError(nullptr) ||
-            nn::erreula::IsDecideSelectLeftButtonError(nullptr) ||
-            nn::erreula::IsDecideSelectRightButtonError(nullptr)) {
+        if (nn::erreula::IsDecideSelectButtonError() ||
+            nn::erreula::IsDecideSelectLeftButtonError() ||
+            nn::erreula::IsDecideSelectRightButtonError()) {
             nn::erreula::DisappearErrorViewer();
             break;
         }
