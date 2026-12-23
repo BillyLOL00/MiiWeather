@@ -103,9 +103,11 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
         if (q2 == std::string::npos || q2 >= bEnd) break;
         out.push_back(json.substr(q1 + 1, q2 - q1 - 1));
         pos = q2 + 1;
-    }
     return out;
+}
+
 bool HasActiveInternetConnection() {
+
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -301,9 +303,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
     std::free(createArg.workMemory);
     return "";
 }
-int main(int argc, char** argv) {
-    WHBProcInit();
-    WHBMountSdCard();
+
     int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
