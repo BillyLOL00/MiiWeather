@@ -14,10 +14,13 @@
 #include <SDL2/SDL_ttf.h>
 #include <curl/curl.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <sys/stat.h>
+#include <vector>
 
 #include "locations.hpp"
 #include "mii_voice.hpp"
@@ -33,6 +36,31 @@ struct LiveWeather {
     std::string statusText = "Weather data unavailable";
 };
 
+struct AccountMiiProfile {
+    nn::act::SlotNo slot = 0;
+    FFLiMiiDataCore core = {};
+    std::string name = "Mii";
+    std::string id;
+    uint8_t height = 64;
+    uint8_t build = 64;
+    uint16_t countryId = 49;
+    uint16_t stateId = 48;
+};
+
+struct SavedMiiLocation {
+    bool canada = false;
+    std::string postalCode;
+    std::string name;
+    double latitude = 0.0;
+    double longitude = 0.0;
+};
+
+enum class SavedLocationLoadResult {
+    Missing,
+    Loaded,
+    Invalid
+};
+
 static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t total = size * nmemb;
     static_cast<std::string*>(userp)->append(static_cast<char*>(contents), total);
@@ -44,9 +72,235 @@ static bool HasNetworkAddress() {
     return nn::ac::GetAssignedAddress(&address).IsSuccess() && address != 0;
 }
 
+static std::string MiiIdToHex(const FFLiMiiDataCore& mii, nn::act::SlotNo slot) {
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&mii.mii_id);
+    bool hasId = false;
+    char hex[sizeof(mii.mii_id) * 2 + 1] = {};
+    for (size_t i = 0; i < sizeof(mii.mii_id); ++i) {
+        hasId = hasId || bytes[i] != 0;
+        std::snprintf(hex + i * 2, 3, "%02X", bytes[i]);
+    }
+    if (hasId) return hex;
+
+    char fallback[16];
+    std::snprintf(fallback, sizeof(fallback), "slot-%02u", static_cast<unsigned>(slot));
+    return fallback;
+}
+
+static std::string MiiNameToUtf8(const int16_t* name, size_t length);
+
+static bool ReadAccountMiiProfile(nn::act::SlotNo slot, AccountMiiProfile* profile,
+                                  bool requireOccupied = true) {
+    if (!profile || (requireOccupied && !nn::act::IsSlotOccupied(slot))) return false;
+
+    FFLStoreData storeData = {};
+    if (!nn::act::GetMiiEx(&storeData, slot).IsSuccess()) return false;
+
+    AccountMiiProfile result;
+    result.slot = slot;
+    result.core = storeData.data.core;
+    result.height = result.core.size;
+    result.build = result.core.fatness;
+    result.id = MiiIdToHex(result.core, slot);
+
+    int16_t nameUtf16[nn::act::MiiNameSize] = {};
+    if (nn::act::GetMiiNameEx(nameUtf16, slot).IsSuccess()) {
+        const std::string name = MiiNameToUtf8(nameUtf16, nn::act::MiiNameSize);
+        if (!name.empty()) result.name = name;
+    }
+
+    nn::act::SimpleAddressId addressId = 0;
+    if (nn::act::GetSimpleAddressId(&addressId, slot).IsSuccess() && addressId != 0) {
+        result.countryId = (addressId >> 16) & 0xFFFF;
+        result.stateId = addressId & 0xFFFF;
+    }
+    *profile = result;
+    return true;
+}
+
+static std::vector<AccountMiiProfile> GetAccountMiiProfiles() {
+    std::vector<AccountMiiProfile> profiles;
+    constexpr nn::act::SlotNo kAccountSlotCount = 12;
+    for (nn::act::SlotNo slot = 0; slot < kAccountSlotCount; ++slot) {
+        AccountMiiProfile profile;
+        if (ReadAccountMiiProfile(slot, &profile)) {
+            profiles.push_back(profile);
+        }
+    }
+    return profiles;
+}
+
+static std::string GetProfileDirectory(const std::string& sdRoot) {
+    if (sdRoot.empty()) return {};
+    std::string root = sdRoot;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+    return root + "/wiiu/apps/MiiWeather";
+}
+
+static std::string GetProfileSettingsPath(const AccountMiiProfile& profile,
+                                          const std::string& sdRoot) {
+    const std::string directory = GetProfileDirectory(sdRoot);
+    if (directory.empty()) return {};
+    return directory + "/profile_" + profile.id + ".txt";
+}
+
+static bool EnsureProfileDirectory(const std::string& sdRoot) {
+    if (sdRoot.empty()) return false;
+    std::string root = sdRoot;
+    while (root.size() > 1 && root.back() == '/') root.pop_back();
+
+    const std::string paths[] = {
+        root + "/wiiu",
+        root + "/wiiu/apps",
+        root + "/wiiu/apps/MiiWeather"
+    };
+    for (const std::string& path : paths) {
+        struct stat info = {};
+        if (stat(path.c_str(), &info) == 0) {
+            if (!S_ISDIR(info.st_mode)) return false;
+            continue;
+        }
+        if (errno != ENOENT && errno != 0) return false;
+        if (mkdir(path.c_str(), 0777) != 0) {
+            if (errno != EEXIST || stat(path.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool IsValidPostalCode(const std::string& postalCode, bool canada) {
+    if (postalCode.size() != (canada ? 6u : 5u)) return false;
+    for (size_t i = 0; i < postalCode.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(postalCode[i]);
+        const bool valid = canada
+            ? (i % 2 == 0
+                ? std::strchr("ABCEGHJKLMNPRSTVXY", c) != nullptr
+                : (c >= '0' && c <= '9'))
+            : (c >= '0' && c <= '9');
+        if (!valid) return false;
+    }
+    return true;
+}
+
+static bool ReadConfigLine(FILE* file, std::string* value) {
+    if (!file || !value) return false;
+    char line[160];
+    if (!std::fgets(line, sizeof(line), file)) return false;
+    const size_t length = std::strlen(line);
+    if (length == 0 || (line[length - 1] != '\n' && !std::feof(file))) return false;
+    size_t end = length;
+    while (end > 0 && (line[end - 1] == '\n' || line[end - 1] == '\r')) --end;
+    value->assign(line, end);
+    return true;
+}
+
+static bool ParseCoordinate(const std::string& text, double* coordinate,
+                            double minimum, double maximum) {
+    if (!coordinate || text.empty()) return false;
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0' ||
+        !(value >= minimum && value <= maximum)) {
+        return false;
+    }
+    *coordinate = value;
+    return true;
+}
+
+static SavedLocationLoadResult LoadSavedMiiLocation(
+    const AccountMiiProfile& profile, const std::string& sdRoot, bool expectedCanada,
+    SavedMiiLocation* saved) {
+    if (!saved) return SavedLocationLoadResult::Invalid;
+    if (sdRoot.empty()) return SavedLocationLoadResult::Missing;
+    const std::string path = GetProfileSettingsPath(profile, sdRoot);
+    if (path.empty()) return SavedLocationLoadResult::Invalid;
+
+    FILE* file = std::fopen(path.c_str(), "r");
+    if (!file && errno == ENOENT) {
+        file = std::fopen((path + ".bak").c_str(), "r");
+    }
+    if (!file) return errno == ENOENT ? SavedLocationLoadResult::Missing
+                                     : SavedLocationLoadResult::Invalid;
+
+    std::string version, country, postalCode, latitude, longitude, name;
+    const bool readSuccess = ReadConfigLine(file, &version) &&
+        ReadConfigLine(file, &country) &&
+        ReadConfigLine(file, &postalCode) &&
+        ReadConfigLine(file, &latitude) &&
+        ReadConfigLine(file, &longitude) &&
+        ReadConfigLine(file, &name);
+    std::fclose(file);
+
+    const bool canada = country == "CA";
+    double lat = 0.0;
+    double lon = 0.0;
+    if (!readSuccess || version != "MIIWEATHER1" ||
+        (country != "CA" && country != "US") ||
+        canada != expectedCanada ||
+        !IsValidPostalCode(postalCode, canada) ||
+        !ParseCoordinate(latitude, &lat, -90.0, 90.0) ||
+        !ParseCoordinate(longitude, &lon, -180.0, 180.0) ||
+        name.empty()) {
+        return SavedLocationLoadResult::Invalid;
+    }
+
+    saved->canada = canada;
+    saved->postalCode = postalCode;
+    saved->name = name;
+    saved->latitude = lat;
+    saved->longitude = lon;
+    return SavedLocationLoadResult::Loaded;
+}
+
+static bool SaveMiiLocation(const AccountMiiProfile& profile, const std::string& sdRoot,
+                            bool canada, const std::string& postalCode,
+                            const WeatherLocation& location, const std::string& name) {
+    if (!IsValidPostalCode(postalCode, canada) || name.empty() ||
+        name.size() >= 150 || name.find_first_of("\r\n") != std::string::npos ||
+        !EnsureProfileDirectory(sdRoot)) {
+        return false;
+    }
+
+    const std::string path = GetProfileSettingsPath(profile, sdRoot);
+    if (path.empty()) return false;
+    const std::string temporaryPath = path + ".tmp";
+    const std::string backupPath = path + ".bak";
+    FILE* file = std::fopen(temporaryPath.c_str(), "w");
+    if (!file) return false;
+
+    const bool writeSuccess =
+        std::fprintf(file, "MIIWEATHER1\n%s\n%s\n%.8f\n%.8f\n%s\n",
+                     canada ? "CA" : "US", postalCode.c_str(),
+                     location.lat, location.lon, name.c_str()) > 0;
+    const bool closeSuccess = std::fclose(file) == 0;
+    if (!writeSuccess || !closeSuccess) {
+        std::remove(temporaryPath.c_str());
+        return false;
+    }
+
+    std::remove(backupPath.c_str());
+    const bool hadPreviousFile = std::rename(path.c_str(), backupPath.c_str()) == 0;
+    if (!hadPreviousFile && errno != ENOENT) {
+        std::remove(temporaryPath.c_str());
+        return false;
+    }
+    if (std::rename(temporaryPath.c_str(), path.c_str()) != 0) {
+        if (hadPreviousFile) std::rename(backupPath.c_str(), path.c_str());
+        std::remove(temporaryPath.c_str());
+        return false;
+    }
+    if (hadPreviousFile) std::remove(backupPath.c_str());
+    return true;
+}
+
 static const char* DescribeCurlFailure(CURLcode result) {
     if (result == CURLE_PEER_FAILED_VERIFICATION) {
         return "TLS check failed - check the Wii U date/time";
+    }
+    if (result == CURLE_SSL_CACERT_BADFILE) {
+        return "TLS certificate trust store could not be loaded";
     }
     if (result == CURLE_SSL_CONNECT_ERROR) {
         return "Secure connection failed";
@@ -197,25 +451,11 @@ static bool LookupPostalCode(const std::string& postalCode, bool canada,
                              WeatherLocation* location, std::string* displayName,
                              std::string* errorMessage) {
     if (!location || !displayName || !errorMessage) return false;
-    const size_t expectedLength = canada ? 6 : 5;
-    if (postalCode.size() != expectedLength) {
-        *errorMessage = canada ? "Enter all 6 postal-code characters." : "Enter all 5 ZIP digits.";
+    if (!IsValidPostalCode(postalCode, canada)) {
+        *errorMessage = canada
+            ? "Enter a valid letter-number-letter postal code."
+            : "A US ZIP code must contain 5 digits.";
         return false;
-    }
-
-    for (size_t i = 0; i < postalCode.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(postalCode[i]);
-        const bool valid = canada
-            ? (i % 2 == 0
-                ? std::strchr("ABCEGHJKLMNPRSTVXY", c) != nullptr
-                : (c >= '0' && c <= '9'))
-            : (c >= '0' && c <= '9');
-        if (!valid) {
-            *errorMessage = canada
-                ? "Use letter-number-letter, then number-letter-number."
-                : "A US ZIP code must contain 5 digits.";
-            return false;
-        }
     }
 
     char lookupCode[16];
@@ -317,36 +557,31 @@ int main(int argc, char** argv) {
     nn::ac::Initialize();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
-    // Read active Mii attributes & NNID/PNID Country/State preference
-    nn::act::SlotNo slot = nn::act::GetSlotNo();
-    int16_t miiNameUtf16[nn::act::MiiNameSize] = {};
-    std::string miiName = "Mii";
-    if (nn::act::GetMiiNameEx(miiNameUtf16, slot).IsSuccess()) {
-        std::string activeMiiName = MiiNameToUtf8(miiNameUtf16, nn::act::MiiNameSize);
-        if (!activeMiiName.empty()) {
-            miiName = activeMiiName;
+    std::vector<AccountMiiProfile> profiles = GetAccountMiiProfiles();
+    const nn::act::SlotNo activeSlot = nn::act::GetSlotNo();
+    if (profiles.empty()) {
+        AccountMiiProfile fallback;
+        if (!ReadAccountMiiProfile(activeSlot, &fallback, false)) {
+            fallback.slot = activeSlot;
+            fallback.id = MiiIdToHex(fallback.core, activeSlot);
+        }
+        profiles.push_back(fallback);
+    }
+    size_t selectedProfileIndex = 0;
+    for (size_t i = 0; i < profiles.size(); ++i) {
+        if (profiles[i].slot == activeSlot) {
+            selectedProfileIndex = i;
+            break;
         }
     }
+    FFLiMiiDataCore miiCore = profiles[selectedProfileIndex].core;
+    std::string miiName = profiles[selectedProfileIndex].name;
+    uint8_t miiHeight = profiles[selectedProfileIndex].height;
+    uint8_t miiBuild = profiles[selectedProfileIndex].build;
+    bool miiIsFemale = miiCore.gender != 0;
 
-    FFLStoreData storeData;
-    FFLiMiiDataCore miiCore = {};
-    uint8_t miiHeight = 64;
-    uint8_t miiBuild  = 64;
-
-    if (nn::act::GetMiiEx(&storeData, slot).IsSuccess()) {
-        miiCore = storeData.data.core;
-        miiHeight = miiCore.size;
-        miiBuild  = miiCore.fatness;
-    }
-    const bool miiIsFemale = miiCore.gender != 0;
-
-    nn::act::SimpleAddressId addrId = 0;
-    uint16_t countryId = 49; // Default: United States
-    uint16_t stateId   = 48; // Default: Texas
-    if (nn::act::GetSimpleAddressId(&addrId, slot).IsSuccess() && addrId != 0) {
-        countryId = (addrId >> 16) & 0xFFFF;
-        stateId   = addrId & 0xFFFF;
-    }
+    uint16_t countryId = profiles[selectedProfileIndex].countryId;
+    uint16_t stateId = profiles[selectedProfileIndex].stateId;
 
     const auto& locations = GetWeatherLocations();
     size_t currentLocIdx = FindLocationIndexByNNID(countryId, stateId);
@@ -361,7 +596,8 @@ int main(int argc, char** argv) {
     Mix_OpenAudio(22050, AUDIO_S16SYS, 1, 1024);
 
     // Load & loop background music from sd:/wiiu/apps/MiiWeather/background.mp3
-    std::string sdRoot = WHBGetSdCardMountPath();
+    const char* sdMountPath = WHBGetSdCardMountPath();
+    std::string sdRoot = sdMountPath ? sdMountPath : "";
     std::string bgmPath = sdRoot + "/wiiu/apps/MiiWeather/background.mp3";
     Mix_Music* bgm = Mix_LoadMUS(bgmPath.c_str());
     const int bgmVolumeNormal = 64; // ~50% volume during idle
@@ -387,14 +623,17 @@ int main(int argc, char** argv) {
     MiiGibberishSpeaker speaker;
     LiveWeather currentWx;
     std::string currentScript;
-    const bool isCanada = countryId == 18;
+    bool isCanada = countryId == 18;
     WeatherLocation postalLocation = {};
     std::string postalLocationName;
     std::string postalCode;
     std::string postalMessage;
+    std::string settingsMessage;
     bool postalSearchOpen = false;
     bool postalLocationActive = false;
     int postalKeySelection = 0;
+    bool miiSelectorOpen = false;
+    int miiSelectorSelection = static_cast<int>(selectedProfileIndex);
 
     auto TriggerForecastUpdate = [&]() {
         const WeatherLocation& loc = postalLocationActive
@@ -421,7 +660,46 @@ int main(int argc, char** argv) {
         speaker.StartSpeaking(currentScript, miiHeight, miiBuild, miiIsFemale);
     };
 
-    TriggerForecastUpdate();
+    auto ApplySelectedProfile = [&](size_t profileIndex) {
+        if (profileIndex >= profiles.size()) return;
+        selectedProfileIndex = profileIndex;
+        const AccountMiiProfile& profile = profiles[profileIndex];
+        miiCore = profile.core;
+        miiName = profile.name;
+        miiHeight = profile.height;
+        miiBuild = profile.build;
+        miiIsFemale = miiCore.gender != 0;
+        countryId = profile.countryId;
+        stateId = profile.stateId;
+        isCanada = countryId == 18;
+        currentLocIdx = FindLocationIndexByNNID(countryId, stateId);
+        presenter.SetMiiAppearance(miiCore);
+
+        postalLocationActive = false;
+        postalCode.clear();
+        postalLocationName.clear();
+        settingsMessage.clear();
+        SavedMiiLocation savedLocation;
+        const SavedLocationLoadResult loadResult =
+            LoadSavedMiiLocation(profile, sdRoot, isCanada, &savedLocation);
+        if (loadResult == SavedLocationLoadResult::Loaded) {
+            postalCode = savedLocation.postalCode;
+            postalLocationName = savedLocation.name;
+            postalLocation = {
+                static_cast<uint16_t>(savedLocation.canada ? 18 : 49), 0,
+                postalLocationName.c_str(),
+                savedLocation.latitude, savedLocation.longitude
+            };
+            postalLocationActive = true;
+        } else if (loadResult == SavedLocationLoadResult::Invalid) {
+            settingsMessage = "Saved location could not be loaded; using the profile region.";
+        }
+
+        speaker.Stop();
+        TriggerForecastUpdate();
+    };
+
+    ApplySelectedProfile(selectedProfileIndex);
 
     VPADStatus vpad;
     VPADReadError vpadErr;
@@ -466,9 +744,33 @@ int main(int argc, char** argv) {
                         postalLocationActive = true;
                         postalSearchOpen = false;
                         postalMessage.clear();
+                        if (!SaveMiiLocation(profiles[selectedProfileIndex], sdRoot,
+                                             isCanada, postalCode, postalLocation,
+                                             postalLocationName)) {
+                            settingsMessage = "Location selected, but its Mii profile could not be saved to SD.";
+                        } else {
+                            settingsMessage.clear();
+                        }
                         TriggerForecastUpdate();
                     }
                 }
+            } else if (miiSelectorOpen) {
+                const int profileCount = static_cast<int>(profiles.size());
+                if (vpad.trigger & (VPAD_BUTTON_UP | VPAD_BUTTON_LEFT)) {
+                    miiSelectorSelection =
+                        (miiSelectorSelection + profileCount - 1) % profileCount;
+                } else if (vpad.trigger & (VPAD_BUTTON_DOWN | VPAD_BUTTON_RIGHT)) {
+                    miiSelectorSelection = (miiSelectorSelection + 1) % profileCount;
+                } else if (vpad.trigger & VPAD_BUTTON_A) {
+                    miiSelectorOpen = false;
+                    ApplySelectedProfile(static_cast<size_t>(miiSelectorSelection));
+                } else if (vpad.trigger & VPAD_BUTTON_B) {
+                    miiSelectorOpen = false;
+                }
+            } else if (vpad.trigger & VPAD_BUTTON_X) {
+                miiSelectorOpen = true;
+                miiSelectorSelection = static_cast<int>(selectedProfileIndex);
+                settingsMessage.clear();
             } else if (vpad.trigger & VPAD_BUTTON_Y) {
                 postalSearchOpen = true;
                 postalCode.clear();
@@ -540,7 +842,7 @@ int main(int argc, char** argv) {
         SDL_RenderFillRect(renderer, &bottomBar);
 
         DrawText(renderer, fontMedium, currentScript, 640, 632, {255, 255, 255, 255}, true);
-        DrawText(renderer, fontSmall, "[Left/Right] Change location   [L/R] Skip 10   [A] Refresh   [Y] ZIP/postal search",
+        DrawText(renderer, fontSmall, "[Left/Right] Location   [L/R] Skip 10   [A] Refresh   [X] Choose Mii   [Y] ZIP/postal",
                  640, 670, {180, 205, 240, 255}, true);
 
         if (postalSearchOpen) {
@@ -580,6 +882,33 @@ int main(int argc, char** argv) {
                 DrawText(renderer, fontSmall, postalMessage, 640, 515,
                          {255, 180, 145, 255}, true);
             }
+        }
+        if (miiSelectorOpen) {
+            SDL_SetRenderDrawColor(renderer, 4, 12, 30, 235);
+            SDL_Rect panel = { 300, 125, 680, 465 };
+            SDL_RenderFillRect(renderer, &panel);
+            DrawText(renderer, fontLarge, "Choose today's Mii",
+                     640, 148, {255, 255, 255, 255}, true);
+            DrawText(renderer, fontSmall, "Select an NNID account Mii; its ZIP setting is saved separately.",
+                     640, 190, {180, 205, 240, 255}, true);
+            for (size_t i = 0; i < profiles.size(); ++i) {
+                const int y = 220 + static_cast<int>(i) * 27;
+                if (static_cast<int>(i) == miiSelectorSelection) {
+                    SDL_SetRenderDrawColor(renderer, 35, 115, 175, 255);
+                    SDL_Rect selected = { 360, y - 2, 560, 26 };
+                    SDL_RenderFillRect(renderer, &selected);
+                }
+                const std::string label =
+                    (static_cast<int>(i) == miiSelectorSelection ? "> " : "  ") +
+                    profiles[i].name;
+                DrawText(renderer, fontMedium, label, 390, y, {255, 255, 255, 255});
+            }
+            DrawText(renderer, fontSmall, "D-pad: select   A: use Mii   B: cancel",
+                     640, 555, {205, 220, 242, 255}, true);
+        }
+        if (!settingsMessage.empty()) {
+            DrawText(renderer, fontSmall, settingsMessage, 640, 94,
+                     {255, 215, 110, 255}, true);
         }
 
         SDL_RenderPresent(renderer);
