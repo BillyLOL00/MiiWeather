@@ -1,3 +1,48 @@
+cmake_minimum_required(VERSION 3.13)
+project(MiiWeather CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(SDL2 REQUIRED)
+find_package(CURL REQUIRED)
+
+add_executable(MiiWeather
+    src/main.cpp
+)
+
+target_include_directories(MiiWeather PRIVATE
+    src
+    "${DEVKITPRO}/portlibs/wiiu/include"
+    "${DEVKITPRO}/portlibs/wiiu/include/SDL2"
+)
+
+target_link_directories(MiiWeather PRIVATE
+    "${DEVKITPRO}/portlibs/wiiu/lib"
+)
+
+target_link_libraries(MiiWeather
+    SDL2_mixer
+    SDL2_image
+    SDL2_ttf
+    SDL2::SDL2
+    mpg123
+    vorbisidec
+    ogg
+    png
+    jpeg
+    freetype
+    bz2
+    CURL::libcurl
+    mbedtls
+    mbedx509
+    mbedcrypto
+    z
+    m
+)
+
+wut_create_rpx(MiiWeather)
+
 if(EXISTS "${CMAKE_SOURCE_DIR}/Assets")
     set(ASSET_DIR "${CMAKE_SOURCE_DIR}/Assets")
 else()
