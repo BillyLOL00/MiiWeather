@@ -7,9 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(SDL2 REQUIRED)
 find_package(CURL REQUIRED)
 
-add_executable(MiiWeather
-    src/main.cpp
-)
+file(GLOB APP_SOURCES "src/*.cpp")
+add_executable(MiiWeather ${APP_SOURCES})
 
 target_include_directories(MiiWeather PRIVATE
     src
@@ -62,15 +61,15 @@ elseif(EXISTS "${ASSET_DIR}/icon.png")
 endif()
 
 if(EXISTS "${ASSET_DIR}/bootTvTex.tga")
-    list(APPEND WUHB_ARGS TVSPLASH "${ASSET_DIR}/bootTvTex.tga")
+    list(APPEND WUHB_ARGS TV_IMAGE "${ASSET_DIR}/bootTvTex.tga")
 elseif(EXISTS "${ASSET_DIR}/bootTvTex.png")
-    list(APPEND WUHB_ARGS TVSPLASH "${ASSET_DIR}/bootTvTex.png")
+    list(APPEND WUHB_ARGS TV_IMAGE "${ASSET_DIR}/bootTvTex.png")
 endif()
 
 if(EXISTS "${ASSET_DIR}/bootDrcTex.tga")
-    list(APPEND WUHB_ARGS DRCSPLASH "${ASSET_DIR}/bootDrcTex.tga")
+    list(APPEND WUHB_ARGS DRC_IMAGE "${ASSET_DIR}/bootDrcTex.tga")
 elseif(EXISTS "${ASSET_DIR}/bootDrcTex.png")
-    list(APPEND WUHB_ARGS DRCSPLASH "${ASSET_DIR}/bootDrcTex.png")
+    list(APPEND WUHB_ARGS DRC_IMAGE "${ASSET_DIR}/bootDrcTex.png")
 endif()
 
 if(EXISTS "${ASSET_DIR}")
