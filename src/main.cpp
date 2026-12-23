@@ -125,7 +125,7 @@ bool HasActiveInternetConnection() {
     return (res == CURLE_OK);
 }
 
-}
+
 
 LiveWeather FetchLiveWeather(double lat, double lon) {
     LiveWeather result;
