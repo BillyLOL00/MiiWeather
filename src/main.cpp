@@ -2,8 +2,6 @@
 #include <whb/sdcard.h>
 #include <nn/act.h>
 #include <nn/ac.h>
-#include <nn/swkbd.h>
-#include <vpad/input.h>
 #include <coreinit/memory.h>
 #include <coreinit/time.h>
 
@@ -25,6 +23,7 @@
 #include "locations.hpp"
 #include "mii_voice.hpp"
 #include "nintendo_mii_presenter.hpp"
+#include "wiiu_input.hpp"
 
 struct LiveWeather {
     bool isOnline = false;
@@ -103,12 +102,11 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
         if (q2 == std::string::npos || q2 >= bEnd) break;
         out.push_back(json.substr(q1 + 1, q2 - q1 - 1));
         pos = q2 + 1;
-    } 
-        return out;
+    }
+    return out;
 }
 
 bool HasActiveInternetConnection() {
-
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -124,9 +122,6 @@ bool HasActiveInternetConnection() {
     curl_easy_cleanup(curl);
     return (res == CURLE_OK);
 }
-
-
-
 LiveWeather FetchLiveWeather(double lat, double lon) {
     LiveWeather result;
     result.isOnline = HasActiveInternetConnection();
@@ -251,90 +246,15 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     return ok;
 }
 
-static std::string OpenWiiUKeyboard(const char16_t* hintText) {
-    nn::swkbd::CreateArg createArg{};
-    createArg.regionType = nn::swkbd::RegionType::USA;
-    createArg.workMemory = std::malloc(nn::swkbd::GetWorkMemorySize(0));
-    if (!createArg.workMemory) return "";
-
-    if (!nn::swkbd::Create(createArg)) {
-        std::free(createArg.workMemory);
-        return "";
-    }
-
-    nn::swkbd::AppearArg appearArg{};
-    appearArg.keyboardArg.configArg.languageType = nn::swkbd::LanguageType::English;
-    appearArg.inputFormArg.hintText = hintText;
-    appearArg.inputFormArg.maxTextLength = 32;
-    nn::swkbd::AppearInputForm(appearArg);
-
-    while (WHBProcIsRunning()) {
-        VPADStatus vpad{};
-        VPADReadError err;
-        VPADRead(VPAD_CHAN_0, &vpad, 1, &err);
-
-        nn::swkbd::ControllerInfo info{};
-        info.vpad = &vpad;
-        nn::swkbd::Calc(info);
-
-        if (nn::swkbd::IsDecideOkButton(nullptr)) {
-            const char16_t* res16 = nn::swkbd::GetInputFormString();
-            std::string utf8;
-            if (res16) {
-                for (size_t i = 0; res16[i] != 0; i++) {
-                    if (res16[i] < 0x80) utf8.push_back(static_cast<char>(res16[i]));
-                }
-            }
-            nn::swkbd::DisappearInputForm();
-            nn::swkbd::Destroy();
-            std::free(createArg.workMemory);
-            return utf8;
-        }
-        if (nn::swkbd::IsDecideCancelButton(nullptr)) {
-            nn::swkbd::DisappearInputForm();
-            nn::swkbd::Destroy();
-            std::free(createArg.workMemory);
-            return "";
-        }
-        nn::swkbd::CalcSubThreadFont();
-        nn::swkbd::CalcSubThreadPredict();
-    }
-
-    nn::swkbd::Destroy();
-    std::free(createArg.workMemory);
-    return "";
-}
-
-    int main(int argc, char** argv) {
+int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
     nn::ac::Initialize();
     nn::act::Initialize();
+    InitAllWiiUControllers();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     nn::act::SlotNo slot = nn::act::GetSlotNo();
-    int16_t rawMiiName[nn::act::MiiNameSize]{};
-    std::string userMiiName = "Mii";
-    if (nn::act::GetMiiNameEx(rawMiiName, slot).IsSuccess()) {
-        std::string parsed;
-        for (size_t i = 0; i < nn::act::MiiNameSize && rawMiiName[i] != 0; i++) {
-            if (rawMiiName[i] > 0 && rawMiiName[i] < 0x80) {
-                parsed.push_back(static_cast<char>(rawMiiName[i]));
-            }
-        }
-        if (!parsed.empty()) userMiiName = parsed;
-    }
-
-    uint8_t userHeight = 64;
-    uint8_t userBuild  = 64;
-    uint8_t favColor   = 5;
-    uint8_t storeBuf[0x60]{};
-    if (nn::act::GetMiiEx(reinterpret_cast<FFLStoreData*>(storeBuf), slot).IsSuccess()) {
-        userHeight = storeBuf[0x1E];
-        userBuild  = storeBuf[0x1F];
-        favColor   = (storeBuf[0x18] >> 1) & 0x0F;
-    }
-
     nn::act::SimpleAddressId addrId = 0;
     uint16_t countryId = 49;
     uint16_t stateId   = 48;
@@ -350,22 +270,23 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
     double customLat = locations[currentLocIdx].lat;
     double customLon = locations[currentLocIdx].lon;
 
+    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    IMG_Init(IMG_INIT_PNG);
     Mix_Init(MIX_INIT_MP3);
     TTF_Init();
 
     SDL_Window* window = SDL_CreateWindow("MiiWeather",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    Mix_OpenAudio(22050, AUDIO_S16SYS, 1, 1024);
+    Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
 
-    // Load bundled repo asset (Assets/audio/bgm.mp3 -> fs:/vol/content/audio/bgm.mp3)
     Mix_Music* bgm = Mix_LoadMUS("fs:/vol/content/audio/bgm.mp3");
-    if (!bgm) bgm = Mix_LoadMUS("Assets/audio/bgm.mp3");
     if (!bgm) bgm = Mix_LoadMUS("assets/audio/bgm.mp3");
+    if (!bgm) bgm = Mix_LoadMUS("Assets/audio/bgm.mp3");
 
     float currentBgmVol = 80.0f;
-    const float bgmVolNormal = 88.0f; // Full pleasant level when idle
-    const float bgmVolDucked = 22.0f; // Faded smoothly while Mii speaks
+    const float bgmVolNormal = 88.0f;
+    const float bgmVolDucked = 22.0f;
     if (bgm) {
         Mix_VolumeMusic(static_cast<int>(currentBgmVol));
         Mix_PlayMusic(bgm, -1);
@@ -384,19 +305,8 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
         fontTiny   = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 14);
     }
 
-    const SDL_Color shirtPalette[12] = {
-        {215, 45, 45, 255}, {235, 115, 35, 255}, {235, 200, 40, 255}, {125, 195, 55, 255},
-        {40, 145, 65, 255}, {45, 115, 215, 255}, {85, 185, 235, 255}, {235, 125, 175, 255},
-        {135, 65, 185, 255}, {125, 75, 45, 255}, {55, 65, 85, 255}, {45, 45, 50, 255}
-    };
-
-    std::vector<MiiAnchorProfile> anchors = {
-        { std::string(userMiiName), "user", {248, 208, 176, 255}, {72, 48, 32, 255}, shirtPalette[favColor % 12], {220, 50, 55, 255}, userHeight, userBuild, 0 },
-        { "Matt", "matt", {132, 84, 56, 255}, {30, 28, 30, 255}, {225, 115, 30, 255}, {40, 95, 195, 255}, 82, 85, 1 },
-        { "Nikki", "nikki", {252, 222, 198, 255}, {52, 38, 30, 255}, {215, 65, 120, 255}, {245, 210, 60, 255}, 52, 48, 2 },
-        { "Guest B", "guest_b", {238, 192, 158, 255}, {155, 105, 48, 255}, {42, 135, 85, 255}, {225, 75, 45, 255}, 70, 62, 0 }
-    };
-    size_t currentAnchorIdx = 0;
+    // Sole official Mii Weatherman Anchor (no Mii selector)
+    MiiAnchorProfile mainAnchor = { "Weatherman", "anchor", 68, 64 };
 
     NintendoMiiPresenter presenter;
     MiiGibberishSpeaker speaker;
@@ -423,7 +333,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
         double activeLon = useCustomLoc ? customLon : locations[currentLocIdx].lon;
 
         if (showLoader) {
-            RunLoadingFrames("Connecting to Weather Forecast...", 0.75f);
+            RunLoadingFrames("Connecting to Weather Forecast...", 0.70f);
         }
 
         currentWx = FetchLiveWeather(activeLat, activeLon);
@@ -447,13 +357,10 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
         }
 
         currentScript = script;
-        const auto& anchor = anchors[currentAnchorIdx];
-        speaker.StartSpeaking(currentScript, anchor.height, anchor.build);
+        speaker.StartSpeaking(currentScript, mainAnchor.height, mainAnchor.build);
     };
 
     TriggerForecastUpdate(true);
-    VPADStatus vpad{};
-    VPADReadError vpadErr;
     Uint64 lastCounter = SDL_GetPerformanceCounter();
 
     while (WHBProcIsRunning()) {
@@ -462,41 +369,37 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
         if (dt > 0.05f) dt = 0.05f;
         lastCounter = now;
 
-        if (VPADRead(VPAD_CHAN_0, &vpad, 1, &vpadErr) > 0 && vpadErr == VPAD_READ_SUCCESS) {
-            if (vpad.trigger & VPAD_BUTTON_RIGHT) {
-                useCustomLoc = false;
-                currentLocIdx = (currentLocIdx + 1) % locations.size();
-                TriggerForecastUpdate(false);
-            } else if (vpad.trigger & VPAD_BUTTON_LEFT) {
-                useCustomLoc = false;
-                currentLocIdx = (currentLocIdx == 0) ? (locations.size() - 1) : (currentLocIdx - 1);
-                TriggerForecastUpdate(false);
-            } else if (vpad.trigger & VPAD_BUTTON_R) {
-                useCustomLoc = false;
-                currentLocIdx = (currentLocIdx + 10) % locations.size();
-                TriggerForecastUpdate(false);
-            } else if (vpad.trigger & VPAD_BUTTON_L) {
-                useCustomLoc = false;
-                currentLocIdx = (currentLocIdx + locations.size() - 10) % locations.size();
-                TriggerForecastUpdate(false);
-            } else if (vpad.trigger & VPAD_BUTTON_A) {
-                TriggerForecastUpdate(true);
-            } else if (vpad.trigger & VPAD_BUTTON_X) {
-                currentAnchorIdx = (currentAnchorIdx + 1) % anchors.size();
-                speaker.StartSpeaking(currentScript, anchors[currentAnchorIdx].height, anchors[currentAnchorIdx].build);
-            } else if (vpad.trigger & VPAD_BUTTON_Y) {
-                std::string query = OpenWiiUKeyboard(u"Enter City or ZIP / Postal Code");
-                if (!query.empty()) {
-                    RunLoadingFrames("Searching Location...", 0.45f);
-                    std::string foundName;
-                    double fLat = 0.0, fLon = 0.0;
-                    if (SearchLocationByQuery(query, foundName, fLat, fLon)) {
-                        useCustomLoc = true;
-                        customLocName = foundName;
-                        customLat = fLat;
-                        customLon = fLon;
-                        TriggerForecastUpdate(false);
-                    }
+        UnifiedInput input = PollAllControllers();
+        if (input.right) {
+            useCustomLoc = false;
+            currentLocIdx = (currentLocIdx + 1) % locations.size();
+            TriggerForecastUpdate(false);
+        } else if (input.left) {
+            useCustomLoc = false;
+            currentLocIdx = (currentLocIdx == 0) ? (locations.size() - 1) : (currentLocIdx - 1);
+            TriggerForecastUpdate(false);
+        } else if (input.btnR) {
+            useCustomLoc = false;
+            currentLocIdx = (currentLocIdx + 10) % locations.size();
+            TriggerForecastUpdate(false);
+        } else if (input.btnL) {
+            useCustomLoc = false;
+            currentLocIdx = (currentLocIdx + locations.size() - 10) % locations.size();
+            TriggerForecastUpdate(false);
+        } else if (input.btnA) {
+            TriggerForecastUpdate(true);
+        } else if (input.btnY) {
+            std::string query = ShowNativeWiiUKeyboard(renderer, u"Enter City or ZIP / Postal Code");
+            if (!query.empty()) {
+                RunLoadingFrames("Searching Location...", 0.45f);
+                std::string foundName;
+                double fLat = 0.0, fLon = 0.0;
+                if (SearchLocationByQuery(query, foundName, fLat, fLon)) {
+                    useCustomLoc = true;
+                    customLocName = foundName;
+                    customLat = fLat;
+                    customLon = fLon;
+                    TriggerForecastUpdate(false);
                 }
             }
         }
@@ -506,7 +409,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
         presenter.mouthOpen = speaker.IsMouthOpen();
         presenter.Update(dt);
 
-        // Smooth BGM audio ducking: fades down when Mii speaks, fades back up when done
+        // Smooth BGM audio ducking
         if (bgm) {
             float targetVol = presenter.isTalking ? bgmVolDucked : bgmVolNormal;
             float speed = presenter.isTalking ? 180.0f : 90.0f;
@@ -518,7 +421,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
             Mix_VolumeMusic(static_cast<int>(currentBgmVol));
         }
 
-        // 1. 2.5D Sky / Night Backdrop
+        // 1. Cached 60 FPS Sky / Starry Night Backdrop
         presenter.RenderBackdrop(renderer, 1280, 720);
 
         // 2. Top Header Frosted Glass Bar
@@ -573,12 +476,11 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
             }
         }
 
-        // 4. Bottom-Left Briefing & Controls Frosted Glass Box (Stopped cleanly before Mii frame)
+        // 4. Bottom-Left Briefing & Controls Frosted Glass Box
         SDL_Rect briefingBox = { 32, 462, 954, 228 };
         NintendoMiiPresenter::DrawFrostedGlassCard(renderer, briefingBox, { 18, 46, 98, 145 }, true);
         NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "LIVE WEATHER BRIEFING", 56, 478, { 185, 228, 255, 255 });
 
-        // Properly padded clip rect so ticker text never clips on the left edge
         SDL_Rect tickerClip = { 56, 512, briefingBox.w - 48, 44 };
         SDL_RenderSetClipRect(renderer, &tickerClip);
         int textW = 0;
@@ -595,7 +497,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
             tickerClip.x - static_cast<int>(tickerScrollX), 518, { 255, 255, 255, 255 });
         SDL_RenderSetClipRect(renderer, nullptr);
 
-        // Sleek Wii U Button Badges with crisp white "A", "X", "Y" letters drawn on top
+        // Wii U Button Badges (A Refresh, Y ZIP — Mii selector removed)
         auto DrawButtonBadge = [&](int bx, int by, SDL_Color col, const char* letter, const char* label) {
             NintendoMiiPresenter::DrawFilledCircle(renderer, bx, by, 14);
             SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, 255);
@@ -606,16 +508,14 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
 
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 200);
         DrawButtonBadge(70,  624, { 45, 145, 235, 255 }, "A", "Refresh");
-        DrawButtonBadge(235, 624, { 225, 70, 75, 255 },  "X", "Mii");
-        DrawButtonBadge(370, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
+        DrawButtonBadge(235, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
 
-        // Shifted cleanly left inside briefingBox so it never touches the Mii box border
         NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
-            "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 545, 615, { 185, 215, 245, 255 });
+            "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 185, 215, 245, 255 });
 
-        // 5. Bottom-Right Detailed Nintendo Mii Reporter Box
+        // 5. Bottom-Right Mii Weatherman Anchor Box
         SDL_Rect reporterBox = { 1004, 462, 244, 228 };
-        presenter.RenderReporterBox(renderer, fontSmall, reporterBox, anchors[currentAnchorIdx]);
+        presenter.RenderReporterBox(renderer, fontSmall, reporterBox, mainAnchor);
 
         SDL_RenderPresent(renderer);
     }
@@ -638,6 +538,7 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
     SDL_DestroyWindow(window);
     SDL_Quit();
     curl_global_cleanup();
+    ShutdownAllWiiUControllers();
     nn::act::Finalize();
     nn::ac::Finalize();
     WHBUnmountSdCard();
