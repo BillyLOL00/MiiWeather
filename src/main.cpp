@@ -31,6 +31,8 @@ struct LiveWeather {
     double tempF = 0.0;
     int wmoCode = 0;
     bool isDay = true;
+    int localHour = 12;
+    int localMinute = 0;
     std::string description = "Unavailable";
     std::vector<DailyForecast> daily;
 };
@@ -110,7 +112,9 @@ bool HasActiveInternetConnection() {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
-    curl_easy_setopt(curl, CURLOPT_URL, "https://open-meteo.com");
+    std::string host = std::string("api.") + "open-meteo.com";
+    std::string testUrl = "https://" + host + "/v1/forecast?latitude=30.26&longitude=-97.74&current=temperature_2m";
+    curl_easy_setopt(curl, CURLOPT_URL, testUrl.c_str());
     curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -133,16 +137,18 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
     CURL* curl = curl_easy_init();
     if (!curl) return result;
 
-    char url[512];
-    std::snprintf(url, sizeof(url),
-        "https://open-meteo.com"
+    std::string host = std::string("api.") + "open-meteo.com";
+    char queryBuf[384];
+    std::snprintf(queryBuf, sizeof(queryBuf),
+        "/v1/forecast?latitude=%.4f&longitude=%.4f"
         "&current=temperature_2m,weather_code,is_day"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min"
         "&temperature_unit=fahrenheit&timezone=auto",
         lat, lon);
+    std::string fullUrl = "https://" + host + queryBuf;
 
     std::string response;
-    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_URL, fullUrl.c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteStringCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
@@ -154,6 +160,17 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
     if (curl_easy_perform(curl) == CURLE_OK && !response.empty()) {
         size_t curPos = response.find("\"current\"");
         if (curPos != std::string::npos) {
+            size_t timePos = response.find("\"time\":\"", curPos);
+            if (timePos != std::string::npos) {
+                size_t tSep = response.find('T', timePos + 8);
+                if (tSep != std::string::npos) {
+                    int hh = 12, mm = 0;
+                    if (std::sscanf(response.c_str() + tSep + 1, "%d:%d", &hh, &mm) == 2) {
+                        result.localHour = hh;
+                        result.localMinute = mm;
+                    }
+                }
+            }
             size_t tempPos = response.find("\"temperature_2m\":", curPos);
             if (tempPos != std::string::npos) {
                 result.tempF = std::atof(response.c_str() + tempPos + 17);
@@ -203,14 +220,13 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     if (!curl) return false;
 
     char* escaped = curl_easy_escape(curl, query.c_str(), static_cast<int>(query.size()));
-    char url[512];
-    std::snprintf(url, sizeof(url),
-        "https://open-meteo.com",
-        escaped ? escaped : "");
+    std::string geoHost = std::string("geocoding-api.") + "open-meteo.com";
+    std::string fullUrl = "https://" + geoHost + "/v1/search?name="
+                        + (escaped ? escaped : "") + "&count=1&language=en&format=json";
     if (escaped) curl_free(escaped);
 
     std::string response;
-    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_URL, fullUrl.c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteStringCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
@@ -245,7 +261,6 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     curl_easy_cleanup(curl);
     return ok;
 }
-
 int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
@@ -253,8 +268,22 @@ int main(int argc, char** argv) {
     nn::act::Initialize();
     InitAllWiiUControllers();
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    std::srand(static_cast<unsigned int>(OSGetSystemTime() & 0xFFFFFFFF));
 
+    // Read whoever is currently logged into the Wii U console
     nn::act::SlotNo slot = nn::act::GetSlotNo();
+    int16_t rawUserName[nn::act::MiiNameSize]{};
+    std::string loggedInUserName = "Friend";
+    if (nn::act::GetMiiNameEx(rawUserName, slot).IsSuccess()) {
+        std::string parsed;
+        for (size_t i = 0; i < nn::act::MiiNameSize && rawUserName[i] != 0; i++) {
+            if (rawUserName[i] > 0 && rawUserName[i] < 0x80) {
+                parsed.push_back(static_cast<char>(rawUserName[i]));
+            }
+        }
+        if (!parsed.empty()) loggedInUserName = parsed;
+    }
+
     nn::act::SimpleAddressId addrId = 0;
     uint16_t countryId = 49;
     uint16_t stateId   = 48;
@@ -299,13 +328,12 @@ int main(int argc, char** argv) {
     TTF_Font* fontSmall  = nullptr;
     TTF_Font* fontTiny   = nullptr;
     if (OSGetSharedData(OS_SHAREDDATATYPE_FONT_STANDARD, 0, &fontData, &fontSize) && fontData) {
-        fontLarge  = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 32);
-        fontMedium = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 22);
-        fontSmall  = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 17);
+        fontLarge  = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 30);
+        fontMedium = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 21);
+        fontSmall  = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 16);
         fontTiny   = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 14);
     }
 
-    // Sole official Mii Weatherman Anchor (no Mii selector)
     MiiAnchorProfile mainAnchor = { "Weatherman", "anchor", 68, 64 };
 
     NintendoMiiPresenter presenter;
@@ -313,6 +341,25 @@ int main(int argc, char** argv) {
     LiveWeather currentWx;
     std::string currentScript;
     float tickerScrollX = 0.0f;
+    float clockSecondsAccum = 0.0f;
+
+    auto BuildGreetingBanner = [&](int hour24, int minute) -> std::string {
+        int hour12 = hour24 % 12;
+        if (hour12 == 0) hour12 = 12;
+        const char* ampm = (hour24 >= 12) ? "PM" : "AM";
+
+        const char* greeting = "Good afternoon";
+        if (hour24 >= 0 && hour24 < 5)        greeting = "Ya Early Bird";
+        else if (hour24 >= 5 && hour24 < 12)  greeting = "Good morning";
+        else if (hour24 >= 12 && hour24 < 17) greeting = "Good afternoon";
+        else if (hour24 >= 17 && hour24 < 20) greeting = "Good evening";
+        else                                  greeting = "Goodnight";
+
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%d:%02d %s  |  %s, %s!",
+            hour12, minute, ampm, greeting, loggedInUserName.c_str());
+        return std::string(buf);
+    };
 
     auto RunLoadingFrames = [&](const std::string& msg, float minSeconds) {
         float elapsed = 0.0f;
@@ -333,27 +380,30 @@ int main(int argc, char** argv) {
         double activeLon = useCustomLoc ? customLon : locations[currentLocIdx].lon;
 
         if (showLoader) {
-            RunLoadingFrames("Connecting to Weather Forecast...", 0.70f);
+            // Randomized 1.00 to 10.00 second official loading screen
+            float randomLoadSecs = 1.0f + static_cast<float>(std::rand() % 901) / 100.0f;
+            RunLoadingFrames("Connecting to Weather Forecast...", randomLoadSecs);
         }
 
         currentWx = FetchLiveWeather(activeLat, activeLon);
+        clockSecondsAccum = 0.0f;
         tickerScrollX = 0.0f;
 
         char script[320];
         if (!currentWx.isOnline) {
-            presenter.OnWeatherChanged(WeatherType::Rainy, true);
+            presenter.OnWeatherChanged(WeatherType::Rainy, true, 12);
             std::snprintf(script, sizeof(script),
                 "Oops! There is no active internet connection. Please connect your Wii U to Wi-Fi and press A!");
         } else if (!currentWx.fetchSuccess) {
-            presenter.OnWeatherChanged(WeatherType::PartlyCloudy, true);
+            presenter.OnWeatherChanged(WeatherType::PartlyCloudy, true, 12);
             std::snprintf(script, sizeof(script),
                 "Hmm, I could not reach the weather report for %s right now. Press A to try again!",
                 activeName.c_str());
         } else {
-            presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode), currentWx.isDay);
+            presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode), currentWx.isDay, currentWx.localHour);
             std::snprintf(script, sizeof(script),
-                "Hello! Here is the forecast for %s. It is currently %.0f degrees and %s!",
-                activeName.c_str(), currentWx.tempF, currentWx.description.c_str());
+                "Hello %s! Here is the forecast for %s. It is currently %.0f degrees and %s!",
+                loggedInUserName.c_str(), activeName.c_str(), currentWx.tempF, currentWx.description.c_str());
         }
 
         currentScript = script;
@@ -362,12 +412,22 @@ int main(int argc, char** argv) {
 
     TriggerForecastUpdate(true);
     Uint64 lastCounter = SDL_GetPerformanceCounter();
-
     while (WHBProcIsRunning()) {
         Uint64 now = SDL_GetPerformanceCounter();
         float dt = static_cast<float>(now - lastCounter) / static_cast<float>(SDL_GetPerformanceFrequency());
         if (dt > 0.05f) dt = 0.05f;
         lastCounter = now;
+
+        clockSecondsAccum += dt;
+        if (clockSecondsAccum >= 60.0f) {
+            clockSecondsAccum -= 60.0f;
+            currentWx.localMinute++;
+            if (currentWx.localMinute >= 60) {
+                currentWx.localMinute = 0;
+                currentWx.localHour = (currentWx.localHour + 1) % 24;
+                presenter.localHour = currentWx.localHour;
+            }
+        }
 
         UnifiedInput input = PollAllControllers();
         if (input.right) {
@@ -409,56 +469,50 @@ int main(int argc, char** argv) {
         presenter.mouthOpen = speaker.IsMouthOpen();
         presenter.Update(dt);
 
-        // Smooth BGM audio ducking
         if (bgm) {
             float targetVol = presenter.isTalking ? bgmVolDucked : bgmVolNormal;
             float speed = presenter.isTalking ? 180.0f : 90.0f;
-            if (currentBgmVol < targetVol) {
-                currentBgmVol = std::min(targetVol, currentBgmVol + speed * dt);
-            } else if (currentBgmVol > targetVol) {
-                currentBgmVol = std::max(targetVol, currentBgmVol - speed * dt);
-            }
+            if (currentBgmVol < targetVol) currentBgmVol = std::min(targetVol, currentBgmVol + speed * dt);
+            else if (currentBgmVol > targetVol) currentBgmVol = std::max(targetVol, currentBgmVol - speed * dt);
             Mix_VolumeMusic(static_cast<int>(currentBgmVol));
         }
 
-        // 1. Cached 60 FPS Sky / Starry Night Backdrop
+        // 1. Dynamic Time-of-Day Sky (Sunrise / Day / 5PM Sunset / 10PM Night) + Realistic Drifting Clouds
         presenter.RenderBackdrop(renderer, 1280, 720);
 
-        // 2. Top Header Frosted Glass Bar
-        SDL_Rect topBar = { 32, 18, 1216, 76 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, topBar, { 16, 42, 92, 145 }, true);
+        // 2. Top See-Through Blue-Tinted Glass Bar + Dynamic Time & NNID Greeting
+        SDL_Rect topBar = { 32, 16, 1216, 80 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, topBar, { 24, 78, 165, 86 }, true, 20);
 
         std::string activeName = useCustomLoc ? customLocName : locations[currentLocIdx].name;
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontLarge, activeName, 54, 28, { 255, 255, 255, 255 });
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontLarge, activeName, 54, 24, { 255, 255, 255, 255 });
+
+        std::string greetingLine = BuildGreetingBanner(currentWx.localHour, currentWx.localMinute);
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, greetingLine, 56, 62, { 210, 240, 255, 255 });
 
         char statusRight[128];
         if (!currentWx.isOnline) {
-            std::snprintf(statusRight, sizeof(statusRight), "OFFLINE");
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 1110, 42, { 255, 115, 115, 255 });
+            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, "OFFLINE", 1115, 42, { 255, 115, 115, 255 });
         } else if (currentWx.fetchSuccess) {
             std::snprintf(statusRight, sizeof(statusRight), "%.0f F  |  %s",
                 currentWx.tempF, currentWx.description.c_str());
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 880, 42, { 185, 232, 255, 255 });
+            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 920, 42, { 255, 255, 255, 255 });
         }
 
-        // 3. 7-Day Forecast Frosted Glass Panel & Cards
-        SDL_Rect boardPanel = { 32, 108, 1216, 336 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, boardPanel, { 20, 52, 110, 125 }, true);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST", 54, 120, { 195, 232, 255, 255 });
+        // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board & Rounded Cards
+        SDL_Rect boardPanel = { 32, 110, 1216, 334 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, boardPanel, { 28, 86, 175, 76 }, true, 20);
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST", 54, 122, { 215, 242, 255, 255 });
 
         int numDays = currentWx.daily.empty() ? 7 : static_cast<int>(currentWx.daily.size());
-        int cardW = 156;
-        int cardH = 268;
-        int gap = 14;
-        int startX = 52;
-        int cardY = 154;
+        int cardW = 156, cardH = 266, gap = 14, startX = 52, cardY = 154;
 
         for (int i = 0; i < numDays; i++) {
             SDL_Rect cRect = { startX + i * (cardW + gap), cardY, cardW, cardH };
             SDL_Color tint = (i == 0)
-                ? SDL_Color{ 48, 132, 224, 175 }
-                : SDL_Color{ 26, 76, 152, 145 };
-            NintendoMiiPresenter::DrawFrostedGlassCard(renderer, cRect, tint, true);
+                ? SDL_Color{ 52, 145, 235, 108 }
+                : SDL_Color{ 30, 96, 188, 82 };
+            NintendoMiiPresenter::DrawFrostedGlassCard(renderer, cRect, tint, true, 16);
 
             int cardCx = cRect.x + cRect.w / 2;
             if (i < static_cast<int>(currentWx.daily.size())) {
@@ -468,20 +522,20 @@ int main(int argc, char** argv) {
                 NintendoMiiPresenter::DrawWeatherIcon(renderer, df.wmoCode, iconDay, cardCx, cRect.y + 92, 24);
 
                 char tempStr[32];
-                std::snprintf(tempStr, sizeof(tempStr), "%d° / %d°", df.highF, df.lowF);
+                std::snprintf(tempStr, sizeof(tempStr), "%d / %d F", df.highF, df.lowF);
                 NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, tempStr, cardCx, cRect.y + 158, { 255, 255, 255, 255 }, true);
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny, ShortWMOLabel(df.wmoCode, iconDay), cardCx, cRect.y + 212, { 195, 230, 255, 255 }, true);
+                NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny, ShortWMOLabel(df.wmoCode, iconDay), cardCx, cRect.y + 212, { 210, 238, 255, 255 }, true);
             } else {
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "---", cardCx, cRect.y + 110, { 210, 225, 245, 255 }, true);
+                NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "---", cardCx, cRect.y + 110, { 220, 235, 255, 255 }, true);
             }
         }
 
-        // 4. Bottom-Left Briefing & Controls Frosted Glass Box
-        SDL_Rect briefingBox = { 32, 462, 954, 228 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, briefingBox, { 18, 46, 98, 145 }, true);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "LIVE WEATHER BRIEFING", 56, 478, { 185, 228, 255, 255 });
+        // 4. Bottom-Left See-Through Blue Glass Briefing Box
+        SDL_Rect briefingBox = { 32, 460, 954, 230 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, briefingBox, { 24, 80, 168, 86 }, true, 20);
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "LIVE WEATHER BRIEFING", 56, 476, { 210, 240, 255, 255 });
 
-        SDL_Rect tickerClip = { 56, 512, briefingBox.w - 48, 44 };
+        SDL_Rect tickerClip = { 56, 510, briefingBox.w - 48, 44 };
         SDL_RenderSetClipRect(renderer, &tickerClip);
         int textW = 0;
         if (fontMedium && !currentScript.empty()) {
@@ -494,27 +548,26 @@ int main(int argc, char** argv) {
             tickerScrollX = 0.0f;
         }
         NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, currentScript,
-            tickerClip.x - static_cast<int>(tickerScrollX), 518, { 255, 255, 255, 255 });
+            tickerClip.x - static_cast<int>(tickerScrollX), 516, { 255, 255, 255, 255 });
         SDL_RenderSetClipRect(renderer, nullptr);
 
-        // Wii U Button Badges (A Refresh, Y ZIP — Mii selector removed)
         auto DrawButtonBadge = [&](int bx, int by, SDL_Color col, const char* letter, const char* label) {
             NintendoMiiPresenter::DrawFilledCircle(renderer, bx, by, 14);
             SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, 255);
             NintendoMiiPresenter::DrawFilledCircle(renderer, bx, by, 13);
             NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny, letter, bx, by - 9, { 255, 255, 255, 255 }, true);
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, label, bx + 22, by - 11, { 235, 245, 255, 255 });
+            NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, label, bx + 22, by - 11, { 240, 248, 255, 255 });
         };
 
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 200);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 210);
         DrawButtonBadge(70,  624, { 45, 145, 235, 255 }, "A", "Refresh");
         DrawButtonBadge(235, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
 
         NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
-            "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 185, 215, 245, 255 });
+            "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
 
-        // 5. Bottom-Right Mii Weatherman Anchor Box
-        SDL_Rect reporterBox = { 1004, 462, 244, 228 };
+        // 5. Bottom-Right Mii Weatherman Box + 3D Porcelain Coffee Mug with Rising Steam
+        SDL_Rect reporterBox = { 1004, 460, 244, 230 };
         presenter.RenderReporterBox(renderer, fontSmall, reporterBox, mainAnchor);
 
         SDL_RenderPresent(renderer);
