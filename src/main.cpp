@@ -312,8 +312,18 @@ int main(int argc, char** argv) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     nn::act::SlotNo slot = nn::act::GetSlotNo();
-    char userMiiName[16] = "Mii";
-    nn::act::GetMiiNameEx(userMiiName, slot);
+    nn::act::SlotNo slot = nn::act::GetSlotNo();
+    int16_t rawMiiName[nn::act::MiiNameSize]{};
+    std::string userMiiName = "Mii";
+    if (nn::act::GetMiiNameEx(rawMiiName, slot).IsSuccess()) {
+        std::string parsed;
+        for (size_t i = 0; i < nn::act::MiiNameSize && rawMiiName[i] != 0; i++) {
+            if (rawMiiName[i] > 0 && rawMiiName[i] < 0x80) {
+                parsed.push_back(static_cast<char>(rawMiiName[i]));
+            }
+        }
+        if (!parsed.empty()) userMiiName = parsed;
+    }
 
     uint8_t userHeight = 64;
     uint8_t userBuild  = 64;
@@ -325,15 +335,14 @@ int main(int argc, char** argv) {
         favColor   = (storeBuf[0x18] >> 1) & 0x0F;
     }
 
-    uint32_t addrId = 0;
+    nn::act::SimpleAddressId addrId = 0;
     uint16_t countryId = 49;
     uint16_t stateId   = 48;
-    if (nn::act::GetSimpleAddressId(&addrId).IsSuccess() && addrId != 0) {
+    if (nn::act::GetSimpleAddressId(&addrId, slot).IsSuccess() && addrId != 0) {
         countryId = (addrId >> 16) & 0xFFFF;
         stateId   = addrId & 0xFFFF;
-    }
-
-    const auto& locations = GetWeatherLocations();
+    } 
+    
     size_t currentLocIdx = FindLocationIndexByNNID(countryId, stateId);
     bool useCustomLoc = false;
     std::string customLocName = locations[currentLocIdx].name;
