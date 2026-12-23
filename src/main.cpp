@@ -105,12 +105,7 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
         pos = q2 + 1;
     }
     return out;
-} bool HasActiveInternetConnection() {
-    bool connected = false;
-    if (nn::ac::IsApplicationConnected(&connected).IsFailure() || !connected) {
-        return false;
-    }
-
+bool HasActiveInternetConnection() {
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -125,6 +120,8 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
     CURLcode res = curl_easy_perform(curl);
     curl_easy_cleanup(curl);
     return (res == CURLE_OK);
+}
+
 }
 
 LiveWeather FetchLiveWeather(double lat, double lon) {
@@ -307,11 +304,13 @@ static std::string OpenWiiUKeyboard(const char16_t* hintText) {
 int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
+    int main(int argc, char** argv) {
+    WHBProcInit();
+    WHBMountSdCard();
     nn::ac::Initialize();
     nn::act::Initialize();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
-    nn::act::SlotNo slot = nn::act::GetSlotNo();
     nn::act::SlotNo slot = nn::act::GetSlotNo();
     int16_t rawMiiName[nn::act::MiiNameSize]{};
     std::string userMiiName = "Mii";
@@ -341,16 +340,15 @@ int main(int argc, char** argv) {
     if (nn::act::GetSimpleAddressId(&addrId, slot).IsSuccess() && addrId != 0) {
         countryId = (addrId >> 16) & 0xFFFF;
         stateId   = addrId & 0xFFFF;
-    } 
-    
+    }
+
+    const auto& locations = GetWeatherLocations();
     size_t currentLocIdx = FindLocationIndexByNNID(countryId, stateId);
     bool useCustomLoc = false;
     std::string customLocName = locations[currentLocIdx].name;
     double customLat = locations[currentLocIdx].lat;
     double customLon = locations[currentLocIdx].lon;
 
-    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
-    IMG_Init(IMG_INIT_PNG);
     Mix_Init(MIX_INIT_MP3);
     TTF_Init();
 
