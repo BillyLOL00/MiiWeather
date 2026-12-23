@@ -22,6 +22,7 @@
 #include "locations.hpp"
 #include "mii_voice.hpp"
 #include "nintendo_mii_presenter.hpp"
+#include "trusted_roots.hpp"
 
 struct LiveWeather {
     bool networkConnected = false;
@@ -29,7 +30,7 @@ struct LiveWeather {
     double tempF = 0.0;
     int wmoCode = 0;
     const char* description = "Unavailable";
-    const char* statusText = "Weather data unavailable";
+    std::string statusText = "Weather data unavailable";
 };
 
 static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, void* userp) {
@@ -41,6 +42,25 @@ static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, voi
 static bool HasNetworkAddress() {
     uint32_t address = 0;
     return nn::ac::GetAssignedAddress(&address).IsSuccess() && address != 0;
+}
+
+static const char* DescribeCurlFailure(CURLcode result) {
+    if (result == CURLE_PEER_FAILED_VERIFICATION) {
+        return "TLS check failed - check the Wii U date/time";
+    }
+    if (result == CURLE_SSL_CONNECT_ERROR) {
+        return "Secure connection failed";
+    }
+    if (result == CURLE_COULDNT_RESOLVE_HOST) {
+        return "DNS lookup failed";
+    }
+    if (result == CURLE_OPERATION_TIMEDOUT) {
+        return "Request timed out";
+    }
+    if (result == CURLE_COULDNT_CONNECT) {
+        return "Weather host unreachable";
+    }
+    return "Weather service unavailable";
 }
 
 static std::string JsonStringValue(const std::string& json, const char* key) {
@@ -133,7 +153,12 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
-    const CURLcode curlResult = curl_easy_perform(curl);
+    CURLcode curlResult = CURLE_OK;
+    if (!ConfigureCurlTls(curl)) {
+        curlResult = CURLE_SSL_CACERT_BADFILE;
+    } else {
+        curlResult = curl_easy_perform(curl);
+    }
     long httpStatus = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
     if (curlResult == CURLE_OK && httpStatus >= 200 && httpStatus < 300 && !response.empty()) {
@@ -157,16 +182,8 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
         result.statusText = "Wi-Fi connected";
     } else {
         result.description = "Weather service unavailable";
-        if (curlResult == CURLE_COULDNT_RESOLVE_HOST) {
-            result.statusText = "Wi-Fi connected - DNS lookup failed";
-        } else if (curlResult == CURLE_PEER_FAILED_VERIFICATION) {
-            result.statusText = "Wi-Fi connected - TLS certificate check failed";
-        } else if (curlResult == CURLE_SSL_CONNECT_ERROR) {
-            result.statusText = "Wi-Fi connected - secure connection failed";
-        } else if (curlResult == CURLE_OPERATION_TIMEDOUT) {
-            result.statusText = "Wi-Fi connected - request timed out";
-        } else if (curlResult == CURLE_COULDNT_CONNECT) {
-            result.statusText = "Wi-Fi connected - weather host unreachable";
+        if (curlResult != CURLE_OK) {
+            result.statusText = std::string("Wi-Fi connected - ") + DescribeCurlFailure(curlResult);
         } else if (curlResult == CURLE_OK && httpStatus >= 400) {
             result.statusText = "Wi-Fi connected - weather API returned an error";
         } else {
@@ -177,17 +194,28 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
 }
 
 static bool LookupPostalCode(const std::string& postalCode, bool canada,
-                             WeatherLocation* location, std::string* displayName) {
-    if (!location || !displayName) return false;
+                             WeatherLocation* location, std::string* displayName,
+                             std::string* errorMessage) {
+    if (!location || !displayName || !errorMessage) return false;
     const size_t expectedLength = canada ? 6 : 5;
-    if (postalCode.size() != expectedLength) return false;
+    if (postalCode.size() != expectedLength) {
+        *errorMessage = canada ? "Enter all 6 postal-code characters." : "Enter all 5 ZIP digits.";
+        return false;
+    }
 
     for (size_t i = 0; i < postalCode.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(postalCode[i]);
         const bool valid = canada
-            ? (i % 2 == 0 ? (c >= 'A' && c <= 'Z') : (c >= '0' && c <= '9'))
+            ? (i % 2 == 0
+                ? std::strchr("ABCEGHJKLMNPRSTVXY", c) != nullptr
+                : (c >= '0' && c <= '9'))
             : (c >= '0' && c <= '9');
-        if (!valid) return false;
+        if (!valid) {
+            *errorMessage = canada
+                ? "Use letter-number-letter, then number-letter-number."
+                : "A US ZIP code must contain 5 digits.";
+            return false;
+        }
     }
 
     char lookupCode[16];
@@ -202,7 +230,10 @@ static bool LookupPostalCode(const std::string& postalCode, bool canada,
         "https://api.zippopotam.us/%s/%s", canada ? "ca" : "us", lookupCode);
 
     CURL* curl = curl_easy_init();
-    if (!curl) return false;
+    if (!curl) {
+        *errorMessage = "Could not start the postal-code request.";
+        return false;
+    }
 
     std::string response;
     curl_easy_setopt(curl, CURLOPT_URL, url);
@@ -211,22 +242,42 @@ static bool LookupPostalCode(const std::string& postalCode, bool canada,
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    const CURLcode curlResult = curl_easy_perform(curl);
+    CURLcode curlResult = CURLE_OK;
+    if (!ConfigureCurlTls(curl)) {
+        curlResult = CURLE_SSL_CACERT_BADFILE;
+    } else {
+        curlResult = curl_easy_perform(curl);
+    }
     long httpStatus = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
     curl_easy_cleanup(curl);
 
-    if (curlResult != CURLE_OK || httpStatus < 200 || httpStatus >= 300) return false;
+    if (curlResult != CURLE_OK) {
+        *errorMessage = DescribeCurlFailure(curlResult);
+        return false;
+    }
+    if (httpStatus == 404) {
+        *errorMessage = "That postal code was not found.";
+        return false;
+    }
+    if (httpStatus < 200 || httpStatus >= 300) {
+        *errorMessage = "The postal-code service returned an error.";
+        return false;
+    }
 
     const std::string latitude = JsonStringValue(response, "latitude");
     const std::string longitude = JsonStringValue(response, "longitude");
-    if (latitude.empty() || longitude.empty()) return false;
+    if (latitude.empty() || longitude.empty()) {
+        *errorMessage = "The postal-code service returned an invalid location.";
+        return false;
+    }
     char* latEnd = nullptr;
     char* lonEnd = nullptr;
     const double lat = std::strtod(latitude.c_str(), &latEnd);
     const double lon = std::strtod(longitude.c_str(), &lonEnd);
     if (latEnd == latitude.c_str() || lonEnd == longitude.c_str() ||
         lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) {
+        *errorMessage = "The postal-code service returned invalid coordinates.";
         return false;
     }
 
@@ -358,7 +409,7 @@ int main(int argc, char** argv) {
         } else if (!currentWx.fetchSuccess) {
             presenter.OnWeatherChanged(WeatherType::PartlyCloudy);
             std::snprintf(script, sizeof(script),
-                "%s. Press A to retry.", currentWx.statusText);
+                "%s. Press A to retry.", currentWx.statusText.c_str());
         } else {
             presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode));
             std::snprintf(script, sizeof(script),
@@ -411,15 +462,11 @@ int main(int argc, char** argv) {
                     if (!HasNetworkAddress()) {
                         postalMessage = "Connect the Wii U to Wi-Fi before searching.";
                     } else if (LookupPostalCode(postalCode, isCanada,
-                                         &postalLocation, &postalLocationName)) {
+                                         &postalLocation, &postalLocationName, &postalMessage)) {
                         postalLocationActive = true;
                         postalSearchOpen = false;
                         postalMessage.clear();
                         TriggerForecastUpdate();
-                    } else {
-                        postalMessage = isCanada
-                            ? "Lookup failed. Check the postal code and connection."
-                            : "Lookup failed. Check the ZIP code and connection.";
                     }
                 }
             } else if (vpad.trigger & VPAD_BUTTON_Y) {
@@ -476,7 +523,7 @@ int main(int argc, char** argv) {
 
         char statusLine[128];
         if (!currentWx.networkConnected) {
-            std::snprintf(statusLine, sizeof(statusLine), "%s", currentWx.statusText);
+            std::snprintf(statusLine, sizeof(statusLine), "%s", currentWx.statusText.c_str());
             DrawText(renderer, fontMedium, statusLine, 36, 54, {255, 110, 110, 255});
         } else if (currentWx.fetchSuccess) {
             std::snprintf(statusLine, sizeof(statusLine), "%.0f F  |  %s  |  Reporter: %s",

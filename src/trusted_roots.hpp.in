@@ -1,0 +1,16 @@
+#pragma once
+
+#include <curl/curl.h>
+
+inline bool ConfigureCurlTls(CURL* curl) {
+    static const char trustedRoots[] = R"PEM(@TRUSTED_ROOTS_PEM@)PEM";
+    struct curl_blob trustStore = {
+        const_cast<char*>(trustedRoots),
+        sizeof(trustedRoots) - 1,
+        CURL_BLOB_COPY
+    };
+
+    return curl_easy_setopt(curl, CURLOPT_CAINFO_BLOB, &trustStore) == CURLE_OK &&
+           curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L) == CURLE_OK &&
+           curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L) == CURLE_OK;
+}

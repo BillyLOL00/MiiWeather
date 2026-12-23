@@ -14,4 +14,6 @@ cancel.
 
 The app reports the Wii U's Wi-Fi connection separately from weather-service
 availability, so a failed HTTPS request is not mistaken for a disconnected
-console.
+console. HTTPS certificate checks remain enabled and use a bundled Mozilla
+public CA trust store; if certificate validation still fails, check that the
+Wii U's system date and time are correct.
