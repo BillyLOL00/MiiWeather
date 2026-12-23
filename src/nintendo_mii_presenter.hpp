@@ -69,6 +69,7 @@ struct NintendoMiiPresenter {
     bool isTalking = false;
     bool mouthOpen = false;
     bool isDay = true;
+    int localHour = 12;
     WeatherType weather = WeatherType::Sunny;
 
     float headOffsetY = 0.0f;
@@ -129,9 +130,10 @@ struct NintendoMiiPresenter {
         return 1.0f + c3 * std::pow(t - 1.0f, 3.0f) + c1 * std::pow(t - 1.0f, 2.0f);
     }
 
-    void OnWeatherChanged(WeatherType newWeather, bool dayFlag) {
+    void OnWeatherChanged(WeatherType newWeather, bool dayFlag, int hour24 = 12) {
         weather = newWeather;
         isDay = dayFlag;
+        localHour = hour24;
         popTimer = 0.0f;
     }
 
@@ -185,6 +187,45 @@ struct NintendoMiiPresenter {
             SDL_RenderDrawLine(renderer, cx - dx, cy + dy, cx + dx, cy + dy);
         }
     }
+    static void DrawRoundedFill(SDL_Renderer* renderer, SDL_Rect r, int radius, SDL_Color col) {
+        if (r.w <= 0 || r.h <= 0) return;
+        radius = std::min(radius, std::min(r.w / 2, r.h / 2));
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, col.a);
+
+        SDL_Rect midV = { r.x + radius, r.y, r.w - radius * 2, r.h };
+        SDL_Rect midL = { r.x, r.y + radius, radius, r.h - radius * 2 };
+        SDL_Rect midR = { r.x + r.w - radius, r.y + radius, radius, r.h - radius * 2 };
+        SDL_RenderFillRect(renderer, &midV);
+        SDL_RenderFillRect(renderer, &midL);
+        SDL_RenderFillRect(renderer, &midR);
+
+        for (int dy = 0; dy < radius; dy++) {
+            int offset = radius - static_cast<int>(std::sqrt(radius * radius - (radius - dy) * (radius - dy)));
+            SDL_RenderDrawLine(renderer, r.x + offset, r.y + dy, r.x + r.w - 1 - offset, r.y + dy);
+            SDL_RenderDrawLine(renderer, r.x + offset, r.y + r.h - 1 - dy, r.x + r.w - 1 - offset, r.y + r.h - 1 - dy);
+        }
+    }
+
+    static void DrawRoundedOutline(SDL_Renderer* renderer, SDL_Rect r, int radius, SDL_Color col) {
+        if (r.w <= 0 || r.h <= 0) return;
+        radius = std::min(radius, std::min(r.w / 2, r.h / 2));
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, col.a);
+
+        SDL_RenderDrawLine(renderer, r.x + radius, r.y, r.x + r.w - 1 - radius, r.y);
+        SDL_RenderDrawLine(renderer, r.x + radius, r.y + r.h - 1, r.x + r.w - 1 - radius, r.y + r.h - 1);
+        SDL_RenderDrawLine(renderer, r.x, r.y + radius, r.x, r.y + r.h - 1 - radius);
+        SDL_RenderDrawLine(renderer, r.x + r.w - 1, r.y + radius, r.x + r.w - 1, r.y + r.h - 1 - radius);
+
+        for (int dy = 0; dy < radius; dy++) {
+            int offset = radius - static_cast<int>(std::sqrt(radius * radius - (radius - dy) * (radius - dy)));
+            SDL_RenderDrawPoint(renderer, r.x + offset, r.y + dy);
+            SDL_RenderDrawPoint(renderer, r.x + r.w - 1 - offset, r.y + dy);
+            SDL_RenderDrawPoint(renderer, r.x + offset, r.y + r.h - 1 - dy);
+            SDL_RenderDrawPoint(renderer, r.x + r.w - 1 - offset, r.y + r.h - 1 - dy);
+        }
+    }
 
     static void DrawTextSimple(SDL_Renderer* renderer, TTF_Font* font, const std::string& text,
                                int x, int y, SDL_Color color, bool center = false) {
@@ -226,37 +267,25 @@ struct NintendoMiiPresenter {
         SDL_RenderCopy(renderer, tex, nullptr, &dst);
     }
 
-    static void DrawFrostedGlassCard(SDL_Renderer* renderer, SDL_Rect r, SDL_Color tint, bool elevated = true) {
-        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    static void DrawFrostedGlassCard(SDL_Renderer* renderer, SDL_Rect r, SDL_Color tint, bool elevated = true, int radius = 20) {
         if (elevated) {
-            SDL_SetRenderDrawColor(renderer, 6, 14, 34, 95);
-            SDL_Rect shadow = { r.x + 5, r.y + 7, r.w, r.h };
-            SDL_RenderFillRect(renderer, &shadow);
+            SDL_Rect shadow = { r.x + 4, r.y + 6, r.w, r.h };
+            DrawRoundedFill(renderer, shadow, radius, { 6, 16, 40, 62 });
         }
-        SDL_SetRenderDrawColor(renderer, tint.r, tint.g, tint.b, tint.a);
-        SDL_RenderFillRect(renderer, &r);
+        DrawRoundedFill(renderer, r, radius, tint);
 
-        int sheenH = std::min(28, r.h / 3);
-        for (int i = 0; i < sheenH; i++) {
-            Uint8 alpha = static_cast<Uint8>(38 * (1.0f - static_cast<float>(i) / sheenH));
-            SDL_SetRenderDrawColor(renderer, 255, 255, 255, alpha);
-            SDL_RenderDrawLine(renderer, r.x + 1, r.y + 1 + i, r.x + r.w - 2, r.y + 1 + i);
-        }
+        SDL_Rect sheen = { r.x + 4, r.y + 2, r.w - 8, std::min(22, r.h / 3) };
+        DrawRoundedFill(renderer, sheen, std::max(6, radius - 4), { 255, 255, 255, 28 });
 
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 145);
-        SDL_RenderDrawLine(renderer, r.x, r.y, r.x + r.w - 1, r.y);
-        SDL_RenderDrawLine(renderer, r.x, r.y, r.x, r.y + r.h - 1);
-
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 55);
-        SDL_RenderDrawLine(renderer, r.x, r.y + r.h - 1, r.x + r.w - 1, r.y + r.h - 1);
-        SDL_RenderDrawLine(renderer, r.x + r.w - 1, r.y, r.x + r.w - 1, r.y + r.h - 1);
+        DrawRoundedOutline(renderer, r, radius, { 215, 242, 255, 135 });
     }
+
     void RenderLoadingScreen(SDL_Renderer* renderer, TTF_Font* fontMed, TTF_Font* fontSmall,
                              int screenW, int screenH, float animTime, const std::string& statusText) {
         for (int y = 0; y < screenH; y += 4) {
             float ratio = static_cast<float>(y) / screenH;
-            Uint8 r = static_cast<Uint8>(248 - ratio * 42);
-            Uint8 g = static_cast<Uint8>(252 - ratio * 22);
+            Uint8 r = static_cast<Uint8>(244 - ratio * 48);
+            Uint8 g = static_cast<Uint8>(250 - ratio * 24);
             Uint8 b = static_cast<Uint8>(255);
             SDL_SetRenderDrawColor(renderer, r, g, b, 255);
             SDL_Rect band = { 0, y, screenW, 4 };
@@ -264,88 +293,195 @@ struct NintendoMiiPresenter {
         }
 
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-        for (int i = 0; i < 9; i++) {
-            int bx = ((i * 173 + static_cast<int>(animTime * (18 + i * 3))) % (screenW + 120)) - 60;
-            int by = screenH - ((i * 97 + static_cast<int>(animTime * (26 + i * 4))) % (screenH + 120)) + 60;
-            int br = 24 + (i % 4) * 14;
-            SDL_SetRenderDrawColor(renderer, 120, 200, 255, 38);
+        for (int i = 0; i < 7; i++) {
+            int bx = ((i * 211 + static_cast<int>(animTime * (14 + i * 2))) % (screenW + 140)) - 70;
+            int by = screenH - ((i * 113 + static_cast<int>(animTime * (20 + i * 3))) % (screenH + 140)) + 70;
+            int br = 30 + (i % 3) * 18;
+            SDL_SetRenderDrawColor(renderer, 110, 195, 255, 28);
             DrawFilledCircle(renderer, bx, by, br);
         }
 
-        SDL_Rect card = { screenW / 2 - 250, screenH / 2 - 115, 500, 230 };
-        DrawFrostedGlassCard(renderer, card, { 255, 255, 255, 210 }, true);
-
         int cx = screenW / 2;
-        int cy = screenH / 2 - 28;
-        const int numDots = 10;
+        int cy = screenH / 2 - 22;
+        const int numDots = 12;
         for (int i = 0; i < numDots; i++) {
             float angle = (static_cast<float>(i) / numDots) * 6.28318f;
-            float phase = std::fmod(animTime * 2.2f - static_cast<float>(i) / numDots + 10.0f, 1.0f);
-            float pulse = std::max(0.25f, 1.0f - phase);
-            int dotR = static_cast<int>(5 + pulse * 6);
-            int dx = cx + static_cast<int>(std::cos(angle) * 42.0f);
-            int dy = cy + static_cast<int>(std::sin(angle) * 42.0f);
+            float phase = std::fmod(animTime * 1.8f - static_cast<float>(i) / numDots + 10.0f, 1.0f);
+            float pulse = std::max(0.2f, 1.0f - phase);
+            int dotR = static_cast<int>(4 + pulse * 5);
+            int dx = cx + static_cast<int>(std::cos(angle) * 44.0f);
+            int dy = cy + static_cast<int>(std::sin(angle) * 44.0f);
 
-            SDL_SetRenderDrawColor(renderer, 25, 155, 235, static_cast<Uint8>(75 + pulse * 180));
+            SDL_SetRenderDrawColor(renderer, 30, 150, 235, static_cast<Uint8>(60 + pulse * 195));
             DrawFilledCircle(renderer, dx, dy, dotR);
         }
 
-        DrawTextSimple(renderer, fontMed, statusText, cx, cy + 68, { 35, 65, 110, 255 }, true);
-        DrawTextSimple(renderer, fontSmall, "MiiWeather Channel", cx, cy + 104, { 95, 135, 180, 255 }, true);
+        DrawTextSimple(renderer, fontMed, statusText, cx, cy + 68, { 35, 70, 120, 255 }, true);
+        DrawTextSimple(renderer, fontSmall, "MiiWeather", cx, cy + 102, { 100, 145, 190, 255 }, true);
     }
-
     static void DrawWeatherIcon(SDL_Renderer* renderer, int wmoCode, bool dayTime, int cx, int cy, int scale) {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         if (wmoCode == 0) {
             if (dayTime) {
-                SDL_SetRenderDrawColor(renderer, 255, 215, 60, 75);
-                DrawFilledCircle(renderer, cx, cy, scale + 6);
-                SDL_SetRenderDrawColor(renderer, 255, 200, 35, 255);
+                SDL_SetRenderDrawColor(renderer, 255, 220, 75, 55);
+                DrawFilledCircle(renderer, cx, cy, scale + 8);
+                SDL_SetRenderDrawColor(renderer, 255, 205, 45, 225);
                 DrawFilledCircle(renderer, cx, cy, scale);
             } else {
-                SDL_SetRenderDrawColor(renderer, 250, 238, 165, 255);
+                SDL_SetRenderDrawColor(renderer, 250, 240, 175, 235);
                 DrawFilledCircle(renderer, cx, cy, scale);
-                SDL_SetRenderDrawColor(renderer, 22, 46, 98, 255);
+                SDL_SetRenderDrawColor(renderer, 28, 68, 138, 220);
                 DrawFilledCircle(renderer, cx + scale / 2, cy - scale / 4, scale - 2);
-                SDL_SetRenderDrawColor(renderer, 255, 255, 220, 255);
+                SDL_SetRenderDrawColor(renderer, 255, 255, 225, 240);
                 DrawFilledCircle(renderer, cx + scale - 2, cy - scale + 2, 2);
-                DrawFilledCircle(renderer, cx - scale + 2, cy + scale - 4, 2);
             }
             return;
         }
 
         if (wmoCode == 1 || wmoCode == 2) {
-            SDL_SetRenderDrawColor(renderer, dayTime ? 255 : 245, dayTime ? 200 : 235, dayTime ? 35 : 170, 255);
+            SDL_SetRenderDrawColor(renderer, dayTime ? 255 : 245, dayTime ? 205 : 235, dayTime ? 45 : 170, 225);
             DrawFilledCircle(renderer, cx - scale / 2, cy - scale / 3, scale * 2 / 3);
         }
 
-        SDL_SetRenderDrawColor(renderer, 185, 205, 230, 140);
+        SDL_SetRenderDrawColor(renderer, 165, 210, 255, 95);
         DrawFilledCircle(renderer, cx - scale / 2, cy + 4, scale * 2 / 3);
         DrawFilledCircle(renderer, cx + scale / 2, cy + 4, scale * 2 / 3);
 
-        SDL_SetRenderDrawColor(renderer, 242, 248, 255, 255);
+        SDL_SetRenderDrawColor(renderer, 230, 245, 255, 215);
         DrawFilledCircle(renderer, cx - scale / 2, cy + 2, scale * 2 / 3);
         DrawFilledCircle(renderer, cx + scale / 2, cy + 2, scale * 2 / 3);
         DrawFilledCircle(renderer, cx, cy - scale / 3 + 2, scale * 3 / 4);
 
         if ((wmoCode >= 51 && wmoCode <= 67) || (wmoCode >= 80 && wmoCode <= 82) || wmoCode >= 95) {
-            SDL_SetRenderDrawColor(renderer, 95, 185, 255, 255);
+            SDL_SetRenderDrawColor(renderer, 110, 200, 255, 230);
             for (int r = -1; r <= 1; r++) {
                 SDL_RenderDrawLine(renderer, cx + r * 8, cy + scale - 2, cx + r * 8 - 3, cy + scale + 7);
             }
         } else if ((wmoCode >= 71 && wmoCode <= 77) || wmoCode == 85 || wmoCode == 86) {
-            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+            SDL_SetRenderDrawColor(renderer, 255, 255, 255, 235);
             for (int r = -1; r <= 1; r++) {
                 DrawFilledCircle(renderer, cx + r * 8, cy + scale + 3, 2);
             }
         }
     }
 
+    static void DrawCoffeeMugWithRealSteam(SDL_Renderer* renderer, int deskX, int deskY, float animTime) {
+        static SDL_Texture* mugTex = nullptr;
+        static SDL_Texture* steamPuffTex = nullptr;
+
+        if (!mugTex) {
+            const int W = 44, H = 44;
+            SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_RGBA8888);
+            if (s) {
+                Uint32* px = static_cast<Uint32*>(s->pixels);
+                float lx = -0.52f, ly = -0.48f, lz = 0.70f;
+                for (int y = 0; y < H; y++) {
+                    for (int x = 0; x < W; x++) {
+                        Uint8 r = 0, g = 0, b = 0, a = 0;
+                        float hx = (x - 31.0f) / 6.0f;
+                        float hy = (y - 24.0f) / 8.0f;
+                        float hDist = std::sqrt(hx * hx + hy * hy);
+                        if (x >= 29 && hDist >= 0.50f && hDist <= 1.05f) {
+                            float tube = 1.0f - std::abs(hDist - 0.77f) / 0.28f;
+                            float shade = 0.55f + 0.45f * std::max(0.0f, tube);
+                            r = static_cast<Uint8>(228 * shade);
+                            g = static_cast<Uint8>(232 * shade);
+                            b = static_cast<Uint8>(238 * shade);
+                            a = static_cast<Uint8>(std::min(1.0f, tube * 3.0f) * 255);
+                        }
+
+                        float cx = 20.0f, halfW = 10.5f;
+                        float dx = (x - cx) / halfW;
+                        if (std::abs(dx) <= 1.0f && y >= 13 && y <= 38) {
+                            float nz = std::sqrt(std::max(0.0f, 1.0f - dx * dx));
+                            float diff = std::max(0.0f, dx * lx + nz * lz);
+                            float halfVx = lx, halfVz = lz + 1.0f;
+                            float hLen = std::sqrt(halfVx * halfVx + halfVz * halfVz);
+                            float ndoth = std::max(0.0f, dx * (halfVx / hLen) + nz * (halfVz / hLen));
+                            float spec = std::pow(ndoth, 28.0f) * 0.40f;
+                            float rim  = std::pow(1.0f - nz, 3.0f) * 0.15f;
+                            float lit = std::min(1.0f, 0.36f + diff * 0.54f + spec + rim);
+                            float aa = std::min(1.0f, (1.0f - std::abs(dx)) * 10.5f);
+                            r = static_cast<Uint8>(std::min(255.0f, 236.0f * lit + spec * 62.0f));
+                            g = static_cast<Uint8>(std::min(255.0f, 240.0f * lit + spec * 65.0f));
+                            b = static_cast<Uint8>(std::min(255.0f, 246.0f * lit + spec * 70.0f));
+                            a = static_cast<Uint8>(aa * 255.0f);
+                        }
+
+                        float rx = (x - cx) / 10.5f;
+                        float ry = (y - 13.0f) / 3.2f;
+                        float rimDist = std::sqrt(rx * rx + ry * ry);
+                        if (rimDist <= 1.02f) {
+                            float aa = std::min(1.0f, (1.02f - rimDist) * 14.0f);
+                            if (rimDist > 0.78f) {
+                                r = 244; g = 246; b = 250;
+                            } else {
+                                float crema = std::max(0.0f, 1.0f - rimDist * 1.1f);
+                                r = static_cast<Uint8>(46 + crema * 34);
+                                g = static_cast<Uint8>(28 + crema * 20);
+                                b = static_cast<Uint8>(18 + crema * 12);
+                            }
+                            a = static_cast<Uint8>(aa * 255.0f);
+                        }
+                        px[y * W + x] = SDL_MapRGBA(s->format, r, g, b, a);
+                    }
+                }
+                mugTex = SDL_CreateTextureFromSurface(renderer, s);
+                SDL_SetTextureBlendMode(mugTex, SDL_BLENDMODE_BLEND);
+                SDL_FreeSurface(s);
+            }
+        }
+
+        if (!steamPuffTex) {
+            const int S = 32;
+            SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, S, S, 32, SDL_PIXELFORMAT_RGBA8888);
+            if (s) {
+                Uint32* px = static_cast<Uint32*>(s->pixels);
+                float mid = (S - 1) * 0.5f;
+                for (int y = 0; y < S; y++) {
+                    for (int x = 0; x < S; x++) {
+                        float dx = (x - mid) / mid;
+                        float dy = (y - mid) / mid;
+                        float d2 = dx * dx + dy * dy;
+                        float gauss = (d2 < 1.0f) ? std::exp(-d2 * 3.6f) * (1.0f - d2) : 0.0f;
+                        px[y * S + x] = SDL_MapRGBA(s->format, 245, 250, 255, static_cast<Uint8>(gauss * 40.0f));
+                    }
+                }
+                steamPuffTex = SDL_CreateTextureFromSurface(renderer, s);
+                SDL_SetTextureBlendMode(steamPuffTex, SDL_BLENDMODE_BLEND);
+                SDL_FreeSurface(s);
+            }
+        }
+
+        SDL_SetRenderDrawColor(renderer, 10, 22, 48, 95);
+        DrawFilledEllipse(renderer, deskX + 20, deskY + 1, 12, 3);
+        if (mugTex) {
+            SDL_Rect dst = { deskX, deskY - 35, 44, 44 };
+            SDL_RenderCopy(renderer, mugTex, nullptr, &dst);
+        }
+        if (steamPuffTex) {
+            for (int i = 0; i < 18; i++) {
+                float life = std::fmod(animTime * 0.42f + static_cast<float>(i) / 18.0f, 1.0f);
+                float riseY = (deskY - 24) - life * 38.0f;
+                float curlX = (deskX + 20) + std::sin(life * 5.0f + i * 0.9f) * (2.0f + life * 5.5f);
+                int size = static_cast<int>(10.0f + life * 18.0f);
+                float fade = std::sin(life * 3.14159f);
+                SDL_SetTextureAlphaMod(steamPuffTex, static_cast<Uint8>(fade * 190.0f));
+                SDL_Rect pDst = { static_cast<int>(curlX) - size / 2, static_cast<int>(riseY) - size / 2, size, size };
+                SDL_RenderCopy(renderer, steamPuffTex, nullptr, &pDst);
+            }
+        }
+    }
     void RenderBackdrop(SDL_Renderer* renderer, int screenW, int screenH) {
         static SDL_Texture* skyTex = nullptr;
         static int cachedKey = -1;
-        int currentKey = (static_cast<int>(weather) * 2) + (isDay ? 1 : 0);
 
+        int todState = 2; // 0 = Night (8PM-4AM), 1 = Sunrise (5AM-7AM), 2 = Day (8AM-4PM), 3 = Sunset (5PM-7PM)
+        if (localHour >= 20 || localHour < 5) todState = 0;
+        else if (localHour >= 5 && localHour < 8) todState = 1;
+        else if (localHour >= 17 && localHour < 20) todState = 3;
+
+        int currentKey = (static_cast<int>(weather) * 8) + todState;
         if (!skyTex || cachedKey != currentKey) {
             if (skyTex) SDL_DestroyTexture(skyTex);
             skyTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, screenW, screenH);
@@ -355,33 +491,38 @@ struct NintendoMiiPresenter {
                 for (int y = 0; y < screenH; y += 4) {
                     float ratio = static_cast<float>(y) / screenH;
                     Uint8 r, g, b;
-                    if (!isDay) {
-                        r = static_cast<Uint8>(8 + ratio * 16);
-                        g = static_cast<Uint8>(16 + ratio * 34);
-                        b = static_cast<Uint8>(48 + ratio * 65);
-                    } else if (weather == WeatherType::Sunny) {
-                        r = static_cast<Uint8>(24 + ratio * 55);
-                        g = static_cast<Uint8>(115 + ratio * 75);
-                        b = static_cast<Uint8>(215 + ratio * 35);
+                    if (todState == 0) {
+                        r = static_cast<Uint8>(8 + ratio * 18);
+                        g = static_cast<Uint8>(16 + ratio * 36);
+                        b = static_cast<Uint8>(48 + ratio * 72);
+                    } else if (todState == 1) {
+                        r = static_cast<Uint8>(65 + ratio * 165);
+                        g = static_cast<Uint8>(120 + ratio * 65);
+                        b = static_cast<Uint8>(195 - ratio * 35);
+                    } else if (todState == 3) {
+                        r = static_cast<Uint8>(58 + ratio * 182);
+                        g = static_cast<Uint8>(52 + ratio * 78);
+                        b = static_cast<Uint8>(135 - ratio * 65);
                     } else if (weather == WeatherType::Rainy || weather == WeatherType::Stormy) {
-                        r = static_cast<Uint8>(26 + ratio * 28);
-                        g = static_cast<Uint8>(45 + ratio * 42);
-                        b = static_cast<Uint8>(82 + ratio * 55);
+                        r = static_cast<Uint8>(32 + ratio * 34);
+                        g = static_cast<Uint8>(58 + ratio * 48);
+                        b = static_cast<Uint8>(102 + ratio * 58);
                     } else {
-                        r = static_cast<Uint8>(40 + ratio * 50);
-                        g = static_cast<Uint8>(95 + ratio * 65);
-                        b = static_cast<Uint8>(168 + ratio * 55);
+                        r = static_cast<Uint8>(26 + ratio * 64);
+                        g = static_cast<Uint8>(122 + ratio * 78);
+                        b = static_cast<Uint8>(222 + ratio * 30);
                     }
                     SDL_SetRenderDrawColor(renderer, r, g, b, 255);
                     SDL_Rect band = { 0, y, screenW, 4 };
                     SDL_RenderFillRect(renderer, &band);
                 }
-                if (!isDay) {
+
+                if (todState == 0) {
                     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                    for (int i = 0; i < 36; i++) {
+                    for (int i = 0; i < 42; i++) {
                         int sx = (i * 197 + 43) % screenW;
-                        int sy = (i * 89 + 19) % (screenH - 120);
-                        SDL_SetRenderDrawColor(renderer, 255, 255, 235, 190);
+                        int sy = (i * 89 + 19) % (screenH - 100);
+                        SDL_SetRenderDrawColor(renderer, 255, 255, 240, 195);
                         DrawFilledCircle(renderer, sx, sy, (i % 4 == 0) ? 2 : 1);
                     }
                 }
@@ -392,14 +533,38 @@ struct NintendoMiiPresenter {
         if (skyTex) {
             SDL_RenderCopy(renderer, skyTex, nullptr, nullptr);
         }
+
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_Color cloudTop = (todState == 3) ? SDL_Color{255, 200, 155, 76}
+                           : (todState == 0) ? SDL_Color{120, 150, 210, 36}
+                                             : SDL_Color{255, 255, 255, 80};
+        SDL_Color cloudBase = (todState == 3) ? SDL_Color{175, 105, 130, 60}
+                            : (todState == 0) ? SDL_Color{60, 85, 140, 30}
+                                              : SDL_Color{185, 215, 245, 62};
+
+        for (int c = 0; c < 5; c++) {
+            float speed = 9.0f + c * 4.5f;
+            int cx = static_cast<int>(std::fmod(c * 310.0f + time * speed, screenW + 320.0f)) - 160;
+            int cy = 75 + (c % 3) * 165;
+
+            SDL_SetRenderDrawColor(renderer, cloudBase.r, cloudBase.g, cloudBase.b, cloudBase.a);
+            DrawFilledEllipse(renderer, cx, cy + 12, 125, 28);
+            DrawFilledEllipse(renderer, cx - 55, cy + 16, 75, 22);
+            DrawFilledEllipse(renderer, cx + 60, cy + 16, 75, 22);
+
+            SDL_SetRenderDrawColor(renderer, cloudTop.r, cloudTop.g, cloudTop.b, cloudTop.a);
+            DrawFilledEllipse(renderer, cx - 15, cy - 4, 85, 34);
+            DrawFilledEllipse(renderer, cx + 35, cy, 70, 28);
+            DrawFilledEllipse(renderer, cx - 60, cy + 4, 58, 24);
+        }
     }
     void RenderReporterBox(SDL_Renderer* renderer, TTF_Font* fontSmall, const SDL_Rect& box,
                            const MiiAnchorProfile& mii) {
-        DrawFrostedGlassCard(renderer, box, { 16, 38, 84, 155 }, true);
+        DrawFrostedGlassCard(renderer, box, { 24, 78, 165, 86 }, true, 20);
         SDL_RenderSetClipRect(renderer, &box);
 
-        int cx = box.x + box.w / 2;
-        int baseY = box.y + box.h - 24;
+        int cx = box.x + box.w / 2 - 12;
+        int baseY = box.y + box.h - 22;
         int headOffY = static_cast<int>(headOffsetY);
         int paperOffY = static_cast<int>(paperOffsetY);
 
@@ -416,105 +581,117 @@ struct NintendoMiiPresenter {
             SDL_Rect sprDst = { box.x + 14, box.y + 24 + headOffY / 2, box.w - 28, box.h - 46 };
             SDL_RenderCopy(renderer, activeSprite, nullptr, &sprDst);
         } else {
-            int torsoY = baseY - 62 + headOffY / 3;
-            SDL_SetRenderDrawColor(renderer, 18, 26, 48, 255);
-            DrawFilledEllipse(renderer, cx, torsoY + 24, 58, 44);
-            SDL_SetRenderDrawColor(renderer, 28, 42, 74, 255);
-            DrawFilledEllipse(renderer, cx - 2, torsoY + 21, 55, 42);
+            int torsoTopY = baseY - 66 + headOffY / 3;
+            int torsoH = 54;
+            for (int row = 0; row < torsoH; row++) {
+                float t = static_cast<float>(row) / torsoH;
+                int halfW = static_cast<int>(22 + t * 14);
+                SDL_SetRenderDrawColor(renderer, 18, 28, 52, 255);
+                SDL_RenderDrawLine(renderer, cx - halfW - 1, torsoTopY + row, cx + halfW + 1, torsoTopY + row);
+                SDL_SetRenderDrawColor(renderer, 30, 46, 82, 255);
+                SDL_RenderDrawLine(renderer, cx - halfW + 1, torsoTopY + row, cx + halfW - 2, torsoTopY + row);
+            }
+            SDL_SetRenderDrawColor(renderer, 30, 46, 82, 255);
+            DrawFilledCircle(renderer, cx - 21, torsoTopY + 8, 9);
+            DrawFilledCircle(renderer, cx + 21, torsoTopY + 8, 9);
 
             SDL_SetRenderDrawColor(renderer, 246, 249, 255, 255);
-            for (int row = 0; row < 26; row++) {
-                int halfW = 16 - row / 2;
-                SDL_RenderDrawLine(renderer, cx - halfW, torsoY - 6 + row, cx + halfW, torsoY - 6 + row);
+            for (int row = 0; row < 24; row++) {
+                int halfW = 13 - row / 2;
+                SDL_RenderDrawLine(renderer, cx - halfW, torsoTopY + row, cx + halfW, torsoTopY + row);
             }
             SDL_SetRenderDrawColor(renderer, 34, 98, 218, 255);
-            SDL_Rect tieKnot = { cx - 4, torsoY - 2, 8, 7 };
-            SDL_Rect tieBody = { cx - 3, torsoY + 5, 6, 18 };
+            SDL_Rect tieKnot = { cx - 3, torsoTopY + 2, 7, 6 };
+            SDL_Rect tieBody = { cx - 3, torsoTopY + 8, 6, 17 };
             SDL_RenderFillRect(renderer, &tieKnot);
             SDL_RenderFillRect(renderer, &tieBody);
 
             int headX = cx;
-            int headY = torsoY - 45 + headOffY;
-            int headR = 39;
+            int headY = torsoTopY - 41 + headOffY;
+            int headRx = 34;
+            int headRy = 41;
+
+            SDL_SetRenderDrawColor(renderer, 62, 42, 26, 255);
+            DrawFilledEllipse(renderer, headX, headY - 6, headRx + 3, headRy - 2);
+            SDL_SetRenderDrawColor(renderer, 82, 56, 36, 255);
+            DrawFilledEllipse(renderer, headX, headY - 8, headRx + 1, headRy - 4);
+
+            const int tuftX[5] = { -22, -11, 0, 11, 22 };
+            for (int s = 0; s < 5; s++) {
+                int tx = headX + tuftX[s];
+                int ty = headY - headRy - 3 - (s % 2) * 2;
+                SDL_SetRenderDrawColor(renderer, 62, 42, 26, 255);
+                DrawFilledEllipse(renderer, tx, ty + 4, 8, 9);
+                SDL_SetRenderDrawColor(renderer, 88, 62, 40, 255);
+                DrawFilledEllipse(renderer, tx, ty + 3, 6, 7);
+            }
 
             SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-            SDL_SetRenderDrawColor(renderer, 12, 18, 38, 95);
-            DrawFilledEllipse(renderer, headX, headY + headR - 1, 24, 9);
+            SDL_SetRenderDrawColor(renderer, 12, 18, 38, 85);
+            DrawFilledEllipse(renderer, headX, headY + headRy - 1, 20, 7);
+
+            SDL_SetRenderDrawColor(renderer, 226, 186, 154, 255);
+            DrawFilledEllipse(renderer, headX - headRx, headY + 4, 5, 9);
+            DrawFilledEllipse(renderer, headX + headRx, headY + 4, 5, 9);
 
             SDL_SetRenderDrawColor(renderer, 224, 184, 152, 255);
-            DrawFilledEllipse(renderer, headX - headR + 1, headY + 4, 6, 10);
-            DrawFilledEllipse(renderer, headX + headR - 1, headY + 4, 6, 10);
-
-            SDL_SetRenderDrawColor(renderer, 222, 182, 150, 255);
-            DrawFilledEllipse(renderer, headX, headY + 2, headR - 1, headR + 2);
+            DrawFilledEllipse(renderer, headX, headY + 2, headRx - 2, headRy - 1);
             SDL_SetRenderDrawColor(renderer, 252, 222, 196, 255);
-            DrawFilledEllipse(renderer, headX - 2, headY, headR - 3, headR);
+            DrawFilledEllipse(renderer, headX - 1, headY, headRx - 4, headRy - 3);
 
-            SDL_SetRenderDrawColor(renderer, 74, 52, 34, 255);
-            SDL_Rect hairBase = { headX - headR + 2, headY - 34, (headR - 2) * 2, 16 };
-            SDL_RenderFillRect(renderer, &hairBase);
-
-            SDL_Rect sideL = { headX - headR + 1, headY - 22, 6, 22 };
-            SDL_Rect sideR = { headX + headR - 7, headY - 22, 6, 22 };
+            SDL_SetRenderDrawColor(renderer, 78, 54, 34, 255);
+            DrawFilledEllipse(renderer, headX, headY - 29, headRx - 2, 13);
+            SDL_Rect sideL = { headX - headRx + 1, headY - 24, 5, 22 };
+            SDL_Rect sideR = { headX + headRx - 6, headY - 24, 5, 22 };
             SDL_RenderFillRect(renderer, &sideL);
             SDL_RenderFillRect(renderer, &sideR);
 
-            const int spikeOffsets[6] = { -30, -18, -6, 6, 18, 30 };
-            for (int s = 0; s < 6; s++) {
-                int sx = headX + spikeOffsets[s];
-                int syTop = headY - 44 - (s % 2) * 3;
-                for (int h = 0; h < 13; h++) {
-                    int w = (h * 7) / 13;
-                    SDL_RenderDrawLine(renderer, sx - w, syTop + h, sx + w, syTop + h);
-                }
-            }
-            SDL_SetRenderDrawColor(renderer, 118, 86, 58, 180);
-            SDL_Rect hairSheen = { headX - 24, headY - 29, 48, 4 };
-            SDL_RenderFillRect(renderer, &hairSheen);
+            SDL_SetRenderDrawColor(renderer, 126, 92, 62, 170);
+            DrawFilledEllipse(renderer, headX - 4, headY - 33, 18, 3);
 
             int eyeY = headY - 1;
-            int browY = eyeY - 12;
+            int browY = eyeY - 11;
             SDL_SetRenderDrawColor(renderer, 34, 22, 14, 255);
-            for (int t = 0; t < 4; t++) {
+            for (int t = 0; t < 3; t++) {
                 if (expr == MiiExpr::Surprise) {
-                    SDL_RenderDrawLine(renderer, headX - 25, browY - 1 + t, headX - 10, browY - 3 + t);
-                    SDL_RenderDrawLine(renderer, headX + 10, browY - 3 + t, headX + 25, browY - 1 + t);
+                    SDL_RenderDrawLine(renderer, headX - 22, browY - 1 + t, headX - 9, browY - 3 + t);
+                    SDL_RenderDrawLine(renderer, headX + 9, browY - 3 + t, headX + 22, browY - 1 + t);
                 } else {
-                    SDL_RenderDrawLine(renderer, headX - 25, browY - 2 + t, headX - 10, browY + 3 + t);
-                    SDL_RenderDrawLine(renderer, headX + 10, browY + 3 + t, headX + 25, browY - 2 + t);
+                    SDL_RenderDrawLine(renderer, headX - 22, browY - 2 + t, headX - 9, browY + 2 + t);
+                    SDL_RenderDrawLine(renderer, headX + 9, browY + 2 + t, headX + 22, browY - 2 + t);
                 }
             }
             if (expr == MiiExpr::Blink || expr == MiiExpr::TalkHappy) {
                 SDL_SetRenderDrawColor(renderer, 30, 24, 24, 255);
-                SDL_Rect closedL = { headX - 22, eyeY, 12, 3 };
-                SDL_Rect closedR = { headX + 10, eyeY, 12, 3 };
+                SDL_Rect closedL = { headX - 20, eyeY, 11, 3 };
+                SDL_Rect closedR = { headX + 9, eyeY, 11, 3 };
                 SDL_RenderFillRect(renderer, &closedL);
                 SDL_RenderFillRect(renderer, &closedR);
             } else {
                 int rx = (expr == MiiExpr::Surprise) ? 6 : 5;
                 int ry = (expr == MiiExpr::Surprise) ? 7 : 6;
                 SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-                DrawFilledEllipse(renderer, headX - 16, eyeY, rx, ry);
-                DrawFilledEllipse(renderer, headX + 16, eyeY, rx, ry);
+                DrawFilledEllipse(renderer, headX - 14, eyeY, rx, ry);
+                DrawFilledEllipse(renderer, headX + 14, eyeY, rx, ry);
 
                 SDL_SetRenderDrawColor(renderer, 26, 46, 82, 255);
-                DrawFilledCircle(renderer, headX - 16, eyeY, rx - 1);
-                DrawFilledCircle(renderer, headX + 16, eyeY, rx - 1);
+                DrawFilledCircle(renderer, headX - 14, eyeY, rx - 1);
+                DrawFilledCircle(renderer, headX + 14, eyeY, rx - 1);
 
                 SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
-                DrawFilledCircle(renderer, headX - 18, eyeY - 2, 2);
-                DrawFilledCircle(renderer, headX + 14, eyeY - 2, 2);
+                DrawFilledCircle(renderer, headX - 16, eyeY - 2, 2);
+                DrawFilledCircle(renderer, headX + 12, eyeY - 2, 2);
             }
 
-            SDL_Rect lensL = { headX - 28, eyeY - 8, 23, 15 };
-            SDL_Rect lensR = { headX + 5,  eyeY - 8, 23, 15 };
+            SDL_Rect lensL = { headX - 25, eyeY - 7, 21, 14 };
+            SDL_Rect lensR = { headX + 4,  eyeY - 7, 21, 14 };
             SDL_SetRenderDrawColor(renderer, 95, 165, 235, 82);
             SDL_RenderFillRect(renderer, &lensL);
             SDL_RenderFillRect(renderer, &lensR);
 
             SDL_SetRenderDrawColor(renderer, 255, 255, 255, 95);
-            SDL_RenderDrawLine(renderer, lensL.x + 3, lensL.y + 11, lensL.x + 11, lensL.y + 3);
-            SDL_RenderDrawLine(renderer, lensR.x + 3, lensR.y + 11, lensR.x + 11, lensR.y + 3);
+            SDL_RenderDrawLine(renderer, lensL.x + 3, lensL.y + 10, lensL.x + 10, lensL.y + 3);
+            SDL_RenderDrawLine(renderer, lensR.x + 3, lensR.y + 10, lensR.x + 10, lensR.y + 3);
 
             SDL_SetRenderDrawColor(renderer, 20, 22, 28, 255);
             SDL_RenderDrawRect(renderer, &lensL);
@@ -524,9 +701,9 @@ struct NintendoMiiPresenter {
             SDL_RenderDrawRect(renderer, &frameL2);
             SDL_RenderDrawRect(renderer, &frameR2);
 
-            SDL_Rect bridge = { headX - 5, eyeY - 3, 10, 3 };
-            SDL_Rect armL   = { headX - headR + 1, eyeY - 3, 10, 3 };
-            SDL_Rect armR   = { headX + headR - 11, eyeY - 3, 10, 3 };
+            SDL_Rect bridge = { headX - 4, eyeY - 2, 8, 3 };
+            SDL_Rect armL   = { headX - headRx + 1, eyeY - 2, 9, 3 };
+            SDL_Rect armR   = { headX + headRx - 10, eyeY - 2, 9, 3 };
             SDL_RenderFillRect(renderer, &bridge);
             SDL_RenderFillRect(renderer, &armL);
             SDL_RenderFillRect(renderer, &armR);
@@ -538,78 +715,76 @@ struct NintendoMiiPresenter {
             int mouthY = headY + 22;
             if ((expr == MiiExpr::TalkHappy && mouthOpen) || expr == MiiExpr::Surprise) {
                 SDL_SetRenderDrawColor(renderer, 165, 48, 58, 255);
-                DrawFilledEllipse(renderer, headX, mouthY, 8, 6);
+                DrawFilledEllipse(renderer, headX, mouthY, 7, 6);
                 SDL_SetRenderDrawColor(renderer, 235, 115, 120, 255);
                 DrawFilledEllipse(renderer, headX, mouthY + 2, 4, 2);
             } else if (expr == MiiExpr::TalkHappy || expr == MiiExpr::Smile) {
                 SDL_SetRenderDrawColor(renderer, 180, 55, 65, 255);
-                DrawFilledEllipse(renderer, headX, mouthY, 11, 5);
+                DrawFilledEllipse(renderer, headX, mouthY, 10, 5);
                 SDL_SetRenderDrawColor(renderer, 252, 222, 196, 255);
-                SDL_Rect cutTop = { headX - 12, mouthY - 6, 24, 6 };
+                SDL_Rect cutTop = { headX - 11, mouthY - 6, 22, 6 };
                 SDL_RenderFillRect(renderer, &cutTop);
             } else if (expr == MiiExpr::Sorrow) {
                 SDL_SetRenderDrawColor(renderer, 45, 30, 30, 255);
-                SDL_RenderDrawLine(renderer, headX - 9, mouthY + 2, headX - 3, mouthY - 1);
-                SDL_RenderDrawLine(renderer, headX - 3, mouthY - 1, headX + 3, mouthY + 2);
-                SDL_RenderDrawLine(renderer, headX + 3, mouthY + 2, headX + 9, mouthY - 1);
+                for (int dx = -8; dx <= 8; dx++) {
+                    int dy = static_cast<int>(std::sin(dx * 0.45f) * 2.0f);
+                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy);
+                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy + 1);
+                }
             } else {
                 SDL_SetRenderDrawColor(renderer, 35, 24, 24, 255);
-                for (int t = 0; t < 2; t++) {
-                    SDL_RenderDrawLine(renderer, headX - 9, mouthY + t, headX + 4, mouthY + t);
-                    SDL_RenderDrawLine(renderer, headX + 4, mouthY + t, headX + 11, mouthY - 4 + t);
+                for (int dx = -9; dx <= 10; dx++) {
+                    float norm = static_cast<float>(dx + 2) / 12.0f;
+                    int dy = (dx > -2) ? -static_cast<int>(norm * norm * 4.5f) : 0;
+                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy);
+                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy + 1);
                 }
             }
         }
 
-        int paperW = 136;
-        int paperH = 66;
+        int paperW = 112;
+        int paperH = 56;
         int paperX = cx - paperW / 2;
-        int paperY = baseY - 38 + paperOffY;
+        int paperY = baseY - 34 + paperOffY;
 
-        SDL_SetRenderDrawColor(renderer, 8, 16, 36, 120);
-        SDL_Rect pShadow = { paperX + 4, paperY + 5, paperW, paperH };
-        SDL_RenderFillRect(renderer, &pShadow);
-
-        SDL_Rect leftPage  = { paperX, paperY, paperW / 2, paperH };
-        SDL_Rect rightPage = { paperX + paperW / 2, paperY + 1, paperW / 2, paperH - 1 };
-        SDL_SetRenderDrawColor(renderer, 246, 243, 233, 255);
-        SDL_RenderFillRect(renderer, &leftPage);
-        SDL_SetRenderDrawColor(renderer, 232, 228, 216, 255);
+        DrawRoundedFill(renderer, { paperX + 3, paperY + 4, paperW, paperH }, 6, { 8, 16, 36, 110 });
+        DrawRoundedFill(renderer, { paperX, paperY, paperW, paperH }, 6, { 244, 241, 230, 255 });
+        SDL_SetRenderDrawColor(renderer, 228, 224, 212, 255);
+        SDL_Rect rightPage = { paperX + paperW / 2, paperY + 2, paperW / 2 - 2, paperH - 4 };
         SDL_RenderFillRect(renderer, &rightPage);
 
         SDL_SetRenderDrawColor(renderer, 175, 172, 162, 255);
-        SDL_RenderDrawLine(renderer, paperX + paperW / 2, paperY, paperX + paperW / 2, paperY + paperH);
+        SDL_RenderDrawLine(renderer, paperX + paperW / 2, paperY + 2, paperX + paperW / 2, paperY + paperH - 2);
 
         SDL_SetRenderDrawColor(renderer, 34, 122, 210, 255);
-        SDL_Rect masthead = { paperX + 6, paperY + 5, paperW - 12, 9 };
+        SDL_Rect masthead = { paperX + 5, paperY + 5, paperW - 10, 7 };
         SDL_RenderFillRect(renderer, &masthead);
 
         SDL_SetRenderDrawColor(renderer, 165, 172, 184, 255);
         for (int r = 0; r < 4; r++) {
-            SDL_Rect colL = { paperX + 7, paperY + 19 + r * 9, 52, 4 };
+            SDL_Rect colL = { paperX + 6, paperY + 17 + r * 8, 42, 3 };
             SDL_RenderFillRect(renderer, &colL);
         }
         SDL_SetRenderDrawColor(renderer, 85, 165, 235, 255);
-        SDL_Rect photoBox = { paperX + paperW / 2 + 8, paperY + 19, 50, 32 };
+        SDL_Rect photoBox = { paperX + paperW / 2 + 6, paperY + 17, 40, 27 };
         SDL_RenderFillRect(renderer, &photoBox);
         DrawWeatherIcon(renderer, (weather == WeatherType::Sunny) ? 0 : 3, isDay,
-                        photoBox.x + 25, photoBox.y + 16, 8);
+                        photoBox.x + 20, photoBox.y + 13, 7);
 
-        SDL_SetRenderDrawColor(renderer, 222, 182, 150, 255);
-        DrawFilledCircle(renderer, paperX - 3, paperY + 28, 12);
-        DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 28, 12);
+        SDL_SetRenderDrawColor(renderer, 224, 184, 152, 255);
+        DrawFilledCircle(renderer, paperX - 3, paperY + 25, 10);
+        DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 25, 10);
 
         SDL_SetRenderDrawColor(renderer, 252, 222, 196, 255);
-        DrawFilledCircle(renderer, paperX - 4, paperY + 27, 10);
-        DrawFilledCircle(renderer, paperX + paperW + 2, paperY + 27, 10);
+        DrawFilledCircle(renderer, paperX - 4, paperY + 24, 8);
+        DrawFilledCircle(renderer, paperX + paperW + 2, paperY + 24, 8);
 
-        SDL_Rect desk = { box.x + 6, box.y + box.h - 16, box.w - 12, 14 };
-        DrawFrostedGlassCard(renderer, desk, { 35, 115, 205, 210 }, false);
+        int deskTopY = box.y + box.h - 15;
+        DrawRoundedFill(renderer, { box.x + 8, deskTopY, box.w - 16, 12 }, 6, { 35, 115, 205, 185 });
+        DrawCoffeeMugWithRealSteam(renderer, box.x + box.w - 54, deskTopY + 2, time);
 
-        SDL_Rect nameBadge = { box.x + 10, box.y + 8, box.w - 20, 24 };
-        SDL_SetRenderDrawColor(renderer, 10, 24, 58, 190);
-        SDL_RenderFillRect(renderer, &nameBadge);
-        DrawTextSimple(renderer, fontSmall, mii.name, cx, box.y + 10, { 255, 255, 255, 255 }, true);
+        DrawRoundedFill(renderer, { box.x + 12, box.y + 8, box.w - 24, 24 }, 10, { 10, 24, 58, 175 });
+        DrawTextSimple(renderer, fontSmall, mii.name, box.x + box.w / 2, box.y + 10, { 255, 255, 255, 255 }, true);
 
         SDL_RenderSetClipRect(renderer, nullptr);
     }
