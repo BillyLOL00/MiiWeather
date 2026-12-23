@@ -2,6 +2,7 @@
 #include <whb/log.h>
 #include <whb/sdcard.h>
 #include <nn/act.h>
+#include <nn/ac.h>
 #include <nn/ffl/miidata.h>
 #include <vpad/input.h>
 #include <coreinit/memory.h>
@@ -23,17 +24,36 @@
 #include "nintendo_mii_presenter.hpp"
 
 struct LiveWeather {
-    bool isOnline = false;
+    bool networkConnected = false;
     bool fetchSuccess = false;
     double tempF = 0.0;
     int wmoCode = 0;
     const char* description = "Unavailable";
+    const char* statusText = "Weather data unavailable";
 };
 
 static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t total = size * nmemb;
     static_cast<std::string*>(userp)->append(static_cast<char*>(contents), total);
     return total;
+}
+
+static bool HasNetworkAddress() {
+    uint32_t address = 0;
+    return nn::ac::GetAssignedAddress(&address).IsSuccess() && address != 0;
+}
+
+static std::string JsonStringValue(const std::string& json, const char* key) {
+    const std::string token = std::string("\"") + key + "\"";
+    size_t pos = json.find(token);
+    if (pos == std::string::npos) return {};
+    pos = json.find(':', pos + token.size());
+    if (pos == std::string::npos) return {};
+    pos = json.find('"', pos + 1);
+    if (pos == std::string::npos) return {};
+    const size_t end = json.find('"', pos + 1);
+    if (end == std::string::npos) return {};
+    return json.substr(pos + 1, end - pos - 1);
 }
 
 static std::string MiiNameToUtf8(const int16_t* name, size_t length) {
@@ -83,33 +103,21 @@ static const char* DescribeWMOCode(int code) {
     return "mild";
 }
 
-// Checks whether the Wii U can reach the internet.
-bool HasActiveInternetConnection() {
-    CURL* curl = curl_easy_init();
-    if (!curl) return false;
-
-    curl_easy_setopt(curl, CURLOPT_URL, "https://open-meteo.com");
-    curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 3L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 4L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-
-    CURLcode res = curl_easy_perform(curl);
-    curl_easy_cleanup(curl);
-    return (res == CURLE_OK);
-}
-
-// Fetches live weather from Open-Meteo only when an active internet connection exists
-LiveWeather FetchLiveWeather(const WeatherLocation& loc) {
+LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) {
     LiveWeather result;
-    result.isOnline = HasActiveInternetConnection();
-    if (!result.isOnline) {
-        result.description = "No Internet Connection";
+    result.networkConnected = networkConnected;
+    if (!networkConnected) {
+        result.description = "No Wi-Fi network address";
+        result.statusText = "Wi-Fi disconnected";
         return result;
     }
 
     CURL* curl = curl_easy_init();
-    if (!curl) return result;
+    if (!curl) {
+        result.description = "Weather request could not start";
+        result.statusText = "Wi-Fi connected - request could not start";
+        return result;
+    }
 
     char url[256];
     std::snprintf(url, sizeof(url),
@@ -125,7 +133,10 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
-    if (curl_easy_perform(curl) == CURLE_OK && !response.empty()) {
+    const CURLcode curlResult = curl_easy_perform(curl);
+    long httpStatus = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+    if (curlResult == CURLE_OK && httpStatus >= 200 && httpStatus < 300 && !response.empty()) {
         size_t curPos = response.find("\"current\"");
         if (curPos != std::string::npos) {
             size_t tempPos = response.find("\"temperature_2m\":", curPos);
@@ -143,10 +154,96 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc) {
 
     if (result.fetchSuccess) {
         result.description = DescribeWMOCode(result.wmoCode);
+        result.statusText = "Wi-Fi connected";
     } else {
-        result.description = "Weather service unreachable";
+        result.description = "Weather service unavailable";
+        if (curlResult == CURLE_COULDNT_RESOLVE_HOST) {
+            result.statusText = "Wi-Fi connected - DNS lookup failed";
+        } else if (curlResult == CURLE_PEER_FAILED_VERIFICATION) {
+            result.statusText = "Wi-Fi connected - TLS certificate check failed";
+        } else if (curlResult == CURLE_SSL_CONNECT_ERROR) {
+            result.statusText = "Wi-Fi connected - secure connection failed";
+        } else if (curlResult == CURLE_OPERATION_TIMEDOUT) {
+            result.statusText = "Wi-Fi connected - request timed out";
+        } else if (curlResult == CURLE_COULDNT_CONNECT) {
+            result.statusText = "Wi-Fi connected - weather host unreachable";
+        } else if (curlResult == CURLE_OK && httpStatus >= 400) {
+            result.statusText = "Wi-Fi connected - weather API returned an error";
+        } else {
+            result.statusText = "Wi-Fi connected - weather service unavailable";
+        }
     }
     return result;
+}
+
+static bool LookupPostalCode(const std::string& postalCode, bool canada,
+                             WeatherLocation* location, std::string* displayName) {
+    if (!location || !displayName) return false;
+    const size_t expectedLength = canada ? 6 : 5;
+    if (postalCode.size() != expectedLength) return false;
+
+    for (size_t i = 0; i < postalCode.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(postalCode[i]);
+        const bool valid = canada
+            ? (i % 2 == 0 ? (c >= 'A' && c <= 'Z') : (c >= '0' && c <= '9'))
+            : (c >= '0' && c <= '9');
+        if (!valid) return false;
+    }
+
+    char lookupCode[16];
+    if (canada) {
+        std::snprintf(lookupCode, sizeof(lookupCode), "%.3s%%20%.3s",
+                      postalCode.c_str(), postalCode.c_str() + 3);
+    } else {
+        std::snprintf(lookupCode, sizeof(lookupCode), "%s", postalCode.c_str());
+    }
+    char url[192];
+    std::snprintf(url, sizeof(url),
+        "https://api.zippopotam.us/%s/%s", canada ? "ca" : "us", lookupCode);
+
+    CURL* curl = curl_easy_init();
+    if (!curl) return false;
+
+    std::string response;
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteStringCallback);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    const CURLcode curlResult = curl_easy_perform(curl);
+    long httpStatus = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpStatus);
+    curl_easy_cleanup(curl);
+
+    if (curlResult != CURLE_OK || httpStatus < 200 || httpStatus >= 300) return false;
+
+    const std::string latitude = JsonStringValue(response, "latitude");
+    const std::string longitude = JsonStringValue(response, "longitude");
+    if (latitude.empty() || longitude.empty()) return false;
+    char* latEnd = nullptr;
+    char* lonEnd = nullptr;
+    const double lat = std::strtod(latitude.c_str(), &latEnd);
+    const double lon = std::strtod(longitude.c_str(), &lonEnd);
+    if (latEnd == latitude.c_str() || lonEnd == longitude.c_str() ||
+        lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) {
+        return false;
+    }
+
+    *displayName = JsonStringValue(response, "place name");
+    const std::string region = JsonStringValue(response, "state abbreviation");
+    if (!displayName->empty() && !region.empty()) {
+        *displayName += ", " + region;
+    }
+    if (displayName->empty()) {
+        *displayName = canada ? "Canada" : "United States";
+    }
+    location->countryId = canada ? 18 : 49;
+    location->stateId = 0;
+    location->name = displayName->c_str();
+    location->lat = lat;
+    location->lon = lon;
+    return true;
 }
 
 void DrawText(SDL_Renderer* renderer, TTF_Font* font, const std::string& text,
@@ -166,6 +263,7 @@ int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
     nn::act::Initialize();
+    nn::ac::Initialize();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     // Read active Mii attributes & NNID/PNID Country/State preference
@@ -180,16 +278,16 @@ int main(int argc, char** argv) {
     }
 
     FFLStoreData storeData;
+    FFLiMiiDataCore miiCore = {};
     uint8_t miiHeight = 64;
     uint8_t miiBuild  = 64;
-    uint8_t favColor  = 0;
 
     if (nn::act::GetMiiEx(&storeData, slot).IsSuccess()) {
-        const uint8_t* raw = reinterpret_cast<const uint8_t*>(&storeData);
-        miiHeight = raw[0x1E];
-        miiBuild  = raw[0x1F];
-        favColor  = (raw[0x18] >> 1) & 0x0F;
+        miiCore = storeData.data.core;
+        miiHeight = miiCore.size;
+        miiBuild  = miiCore.fatness;
     }
+    const bool miiIsFemale = miiCore.gender != 0;
 
     nn::act::SimpleAddressId addrId = 0;
     uint16_t countryId = 49; // Default: United States
@@ -233,33 +331,34 @@ int main(int argc, char** argv) {
         fontSmall  = TTF_OpenFontRW(SDL_RWFromConstMem(fontData, fontSize), 1, 18);
     }
 
-    const SDL_Color shirtPalette[12] = {
-        {215, 45, 45, 255}, {235, 115, 35, 255}, {235, 200, 40, 255}, {125, 195, 55, 255},
-        {40, 145, 65, 255}, {45, 115, 215, 255}, {85, 185, 235, 255}, {235, 125, 175, 255},
-        {135, 65, 185, 255}, {125, 75, 45, 255}, {235, 235, 235, 255}, {45, 45, 50, 255}
-    };
-    SDL_Color miiSkin  = { 248, 208, 176, 255 };
-    SDL_Color miiShirt = shirtPalette[favColor % 12];
-
     NintendoMiiPresenter presenter;
+    presenter.SetMiiAppearance(miiCore);
     MiiGibberishSpeaker speaker;
     LiveWeather currentWx;
     std::string currentScript;
+    const bool isCanada = countryId == 18;
+    WeatherLocation postalLocation = {};
+    std::string postalLocationName;
+    std::string postalCode;
+    std::string postalMessage;
+    bool postalSearchOpen = false;
+    bool postalLocationActive = false;
+    int postalKeySelection = 0;
 
     auto TriggerForecastUpdate = [&]() {
-        const WeatherLocation& loc = locations[currentLocIdx];
-        currentWx = FetchLiveWeather(loc);
+        const WeatherLocation& loc = postalLocationActive
+            ? postalLocation : locations[currentLocIdx];
+        currentWx = FetchLiveWeather(loc, HasNetworkAddress());
 
         char script[256];
-        if (!currentWx.isOnline) {
+        if (!currentWx.networkConnected) {
             presenter.OnWeatherChanged(WeatherType::Rainy);
             std::snprintf(script, sizeof(script),
-                "Oops! There is no active internet connection. Please connect your Wii U to Wi-Fi and press A!");
+                "No Wi-Fi connection is active. Connect to Wi-Fi, then press A to retry.");
         } else if (!currentWx.fetchSuccess) {
             presenter.OnWeatherChanged(WeatherType::PartlyCloudy);
             std::snprintf(script, sizeof(script),
-                "Hmm, I could not reach the weather report for %s right now. Press A to try again!",
-                loc.name);
+                "%s. Press A to retry.", currentWx.statusText);
         } else {
             presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode));
             std::snprintf(script, sizeof(script),
@@ -268,7 +367,7 @@ int main(int argc, char** argv) {
         }
 
         currentScript = script;
-        speaker.StartSpeaking(currentScript, miiHeight, miiBuild);
+        speaker.StartSpeaking(currentScript, miiHeight, miiBuild, miiIsFemale);
     };
 
     TriggerForecastUpdate();
@@ -284,16 +383,65 @@ int main(int argc, char** argv) {
         lastCounter = now;
 
         if (VPADRead(VPAD_CHAN_0, &vpad, 1, &vpadErr) > 0 && vpadErr == VPAD_READ_SUCCESS) {
-            if (vpad.trigger & VPAD_BUTTON_RIGHT) {
+            if (postalSearchOpen) {
+                const int keyCount = isCanada ? 36 : 10;
+                const int columns = isCanada ? 6 : 5;
+                if (vpad.trigger & VPAD_BUTTON_LEFT) {
+                    postalKeySelection = (postalKeySelection + keyCount - 1) % keyCount;
+                } else if (vpad.trigger & VPAD_BUTTON_RIGHT) {
+                    postalKeySelection = (postalKeySelection + 1) % keyCount;
+                } else if (vpad.trigger & VPAD_BUTTON_UP) {
+                    postalKeySelection = (postalKeySelection - columns + keyCount) % keyCount;
+                } else if (vpad.trigger & VPAD_BUTTON_DOWN) {
+                    postalKeySelection = (postalKeySelection + columns) % keyCount;
+                } else if (vpad.trigger & VPAD_BUTTON_A) {
+                    const char* keys = isCanada ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789";
+                    const size_t maxLength = isCanada ? 6 : 5;
+                    if (postalCode.size() < maxLength) {
+                        postalCode.push_back(keys[postalKeySelection]);
+                        postalMessage.clear();
+                    }
+                } else if (vpad.trigger & VPAD_BUTTON_X) {
+                    if (!postalCode.empty()) postalCode.pop_back();
+                    postalMessage.clear();
+                } else if (vpad.trigger & VPAD_BUTTON_B) {
+                    postalSearchOpen = false;
+                    postalMessage.clear();
+                } else if (vpad.trigger & VPAD_BUTTON_Y) {
+                    if (!HasNetworkAddress()) {
+                        postalMessage = "Connect the Wii U to Wi-Fi before searching.";
+                    } else if (LookupPostalCode(postalCode, isCanada,
+                                         &postalLocation, &postalLocationName)) {
+                        postalLocationActive = true;
+                        postalSearchOpen = false;
+                        postalMessage.clear();
+                        TriggerForecastUpdate();
+                    } else {
+                        postalMessage = isCanada
+                            ? "Lookup failed. Check the postal code and connection."
+                            : "Lookup failed. Check the ZIP code and connection.";
+                    }
+                }
+            } else if (vpad.trigger & VPAD_BUTTON_Y) {
+                postalSearchOpen = true;
+                postalCode.clear();
+                postalMessage = isCanada
+                    ? "Enter a Canadian postal code."
+                    : "Enter a 5-digit US ZIP code.";
+            } else if (vpad.trigger & VPAD_BUTTON_RIGHT) {
+                postalLocationActive = false;
                 currentLocIdx = (currentLocIdx + 1) % locations.size();
                 TriggerForecastUpdate();
             } else if (vpad.trigger & VPAD_BUTTON_LEFT) {
+                postalLocationActive = false;
                 currentLocIdx = (currentLocIdx == 0) ? (locations.size() - 1) : (currentLocIdx - 1);
                 TriggerForecastUpdate();
             } else if (vpad.trigger & VPAD_BUTTON_R) {
+                postalLocationActive = false;
                 currentLocIdx = (currentLocIdx + 10) % locations.size();
                 TriggerForecastUpdate();
             } else if (vpad.trigger & VPAD_BUTTON_L) {
+                postalLocationActive = false;
                 currentLocIdx = (currentLocIdx + locations.size() - 10) % locations.size();
                 TriggerForecastUpdate();
             } else if (vpad.trigger & VPAD_BUTTON_A) {
@@ -314,7 +462,7 @@ int main(int argc, char** argv) {
         // Render Scene + Forecast Channel UI Overlays
         SDL_SetRenderDrawColor(renderer, 10, 32, 85, 255);
         SDL_RenderClear(renderer);
-        presenter.RenderScene(renderer, 1280, 720, miiSkin, miiShirt);
+        presenter.RenderScene(renderer, 1280, 720);
 
         // Top Translucent Header Bar
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
@@ -322,19 +470,21 @@ int main(int argc, char** argv) {
         SDL_Rect topBar = { 0, 0, 1280, 88 };
         SDL_RenderFillRect(renderer, &topBar);
 
-        const WeatherLocation& loc = locations[currentLocIdx];
+        const WeatherLocation& loc = postalLocationActive
+            ? postalLocation : locations[currentLocIdx];
         DrawText(renderer, fontLarge, loc.name, 36, 16, {255, 255, 255, 255});
 
         char statusLine[128];
-        if (!currentWx.isOnline) {
-            std::snprintf(statusLine, sizeof(statusLine), "OFFLINE - No Active Internet Connection");
+        if (!currentWx.networkConnected) {
+            std::snprintf(statusLine, sizeof(statusLine), "%s", currentWx.statusText);
             DrawText(renderer, fontMedium, statusLine, 36, 54, {255, 110, 110, 255});
         } else if (currentWx.fetchSuccess) {
             std::snprintf(statusLine, sizeof(statusLine), "%.0f F  |  %s  |  Reporter: %s",
                 currentWx.tempF, currentWx.description, miiName);
             DrawText(renderer, fontMedium, statusLine, 36, 54, {165, 220, 255, 255});
         } else {
-            DrawText(renderer, fontMedium, "Online - Press A to retry forecast", 36, 54, {255, 215, 110, 255});
+            DrawText(renderer, fontMedium, currentWx.statusText, 36, 54,
+                     {255, 215, 110, 255});
         }
 
         // Bottom Subtitle & Controls Bar
@@ -343,8 +493,47 @@ int main(int argc, char** argv) {
         SDL_RenderFillRect(renderer, &bottomBar);
 
         DrawText(renderer, fontMedium, currentScript, 640, 632, {255, 255, 255, 255}, true);
-        DrawText(renderer, fontSmall, "[D-Pad Left/Right] Change State/Country   [L/R] Skip 10   [A] Refresh   [HOME] Exit",
+        DrawText(renderer, fontSmall, "[Left/Right] Change location   [L/R] Skip 10   [A] Refresh   [Y] ZIP/postal search",
                  640, 670, {180, 205, 240, 255}, true);
+
+        if (postalSearchOpen) {
+            SDL_SetRenderDrawColor(renderer, 4, 12, 30, 235);
+            SDL_Rect panel = { 330, 155, 620, 420 };
+            SDL_RenderFillRect(renderer, &panel);
+            DrawText(renderer, fontLarge, isCanada ? "Find by postal code" : "Find by ZIP code",
+                     640, 178, {255, 255, 255, 255}, true);
+            DrawText(renderer, fontMedium, postalCode.empty() ? "------" : postalCode,
+                     640, 226, {135, 220, 255, 255}, true);
+
+            const char* keys = isCanada ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "0123456789";
+            const int keyCount = isCanada ? 36 : 10;
+            const int columns = isCanada ? 6 : 5;
+            const int keyWidth = isCanada ? 66 : 82;
+            const int gap = 8;
+            const int gridWidth = columns * keyWidth + (columns - 1) * gap;
+            const int gridX = (1280 - gridWidth) / 2;
+            const int gridY = 280;
+            for (int i = 0; i < keyCount; ++i) {
+                const int x = gridX + (i % columns) * (keyWidth + gap);
+                const int y = gridY + (i / columns) * 32;
+                SDL_Rect keyRect = { x, y, keyWidth, 28 };
+                if (i == postalKeySelection) {
+                    SDL_SetRenderDrawColor(renderer, 35, 150, 215, 255);
+                } else {
+                    SDL_SetRenderDrawColor(renderer, 32, 50, 76, 255);
+                }
+                SDL_RenderFillRect(renderer, &keyRect);
+                char keyText[2] = { keys[i], '\0' };
+                DrawText(renderer, fontMedium, keyText, x + keyWidth / 2, y + 2,
+                         {255, 255, 255, 255}, true);
+            }
+            DrawText(renderer, fontSmall, "A: add   X: delete   Y: search   B: cancel",
+                     640, 485, {205, 220, 242, 255}, true);
+            if (!postalMessage.empty()) {
+                DrawText(renderer, fontSmall, postalMessage, 640, 515,
+                         {255, 180, 145, 255}, true);
+            }
+        }
 
         SDL_RenderPresent(renderer);
     }
@@ -364,6 +553,7 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(window);
     SDL_Quit();
     curl_global_cleanup();
+    nn::ac::Finalize();
     nn::act::Finalize();
     WHBUnmountSdCard();
     WHBProcShutdown();
