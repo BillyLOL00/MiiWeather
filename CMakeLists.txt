@@ -25,12 +25,14 @@ target_link_libraries(MiiWeather
     SDL2_image
     SDL2_ttf
     SDL2::SDL2
+    modplug
     mpg123
     vorbisidec
     ogg
+    harfbuzz
+    freetype
     png
     jpeg
-    freetype
     bz2
     CURL::libcurl
     mbedtls
