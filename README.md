@@ -4,6 +4,9 @@ A Wii U weather app starring the active NNID Mii, using its saved face, hair,
 clothing color, and gender to personalize the on-screen reporter and synthetic
 Mii-style voice.
 
+The voice is generated Mii-like babble rather than a recording or spoken text;
+the active Mii's gender selects a lower male or higher female voice range.
+
 Use the D-pad to browse saved locations, **A** to refresh, and **Y** to search
 by a US ZIP code or Canadian postal code. In the search panel, use the D-pad to
 select characters, **A** to add, **X** to delete, **Y** to search, and **B** to
