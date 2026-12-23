@@ -454,11 +454,13 @@ int main(int argc, char** argv) {
         } else if (input.btnL) {
             useCustomLoc = false;
             currentLocIdx = (currentLocIdx + locations.size() - 10) % locations.size();
-            TriggerForecastUpdate(false);
-        } else if (input.btnA) {
+                        TriggerForecastUpdate(false);
+        } else if (input.btnA || (input.hasTouch && input.touchX >= 45 && input.touchX <= 200 && input.touchY >= 600 && input.touchY <= 650)) {
             TriggerForecastUpdate(true);
-        } else if (input.btnY) {
-            std::string query = ShowNativeWiiUKeyboard(renderer, u"Enter City or ZIP / Postal Code");
+        } else if (input.btnY || (input.hasTouch && input.touchX >= 210 && input.touchX <= 340 && input.touchY >= 600 && input.touchY <= 650)) {
+            std::string query = ShowSleekGlassKeyboard(renderer, fontLarge, fontMedium, fontSmall,
+                "Enter City Name or ZIP / Postal Code");
+
             if (!query.empty()) {
                 RunLoadingFrames("Searching Location...", 0.45f);
                 std::string foundName;
