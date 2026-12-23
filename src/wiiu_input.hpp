@@ -3,7 +3,6 @@
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
 #include <nn/swkbd.h>
-#include <nn/erreula.h>
 #include <coreinit/filesystem.h>
 #include <whb/proc.h>
 #include <SDL2/SDL.h>
@@ -21,13 +20,49 @@ struct UnifiedInput {
     bool btnR = false;
 };
 
+inline float g_rumbleTimer = 0.0f;
+
 inline void InitAllWiiUControllers() {
     KPADInit();
     WPADEnableURCC(1);
 }
 
 inline void ShutdownAllWiiUControllers() {
+    uint8_t stopPattern[15]{};
+    VPADControlMotor(VPAD_CHAN_0, stopPattern, 120);
+    for (int chan = 0; chan < 4; chan++) {
+        WPADControlMotor(static_cast<WPADChan>(chan), 0);
+    }
     KPADShutdown();
+}
+
+// Vibrates GamePad, Wii Remotes, and Wii U Pro Controllers at maximum strength!
+inline void TriggerFullControllerRumble(float durationSeconds = 0.45f) {
+    g_rumbleTimer = durationSeconds;
+
+    // 100% continuous duty-cycle pattern (120 bits of 1s) for Wii U GamePad
+    uint8_t maxPattern[15];
+    std::memset(maxPattern, 0xFF, sizeof(maxPattern));
+    VPADControlMotor(VPAD_CHAN_0, maxPattern, 120);
+
+    // Full motor ON for all connected Wii Remotes & Wii U Pro Controllers
+    for (int chan = 0; chan < 4; chan++) {
+        WPADControlMotor(static_cast<WPADChan>(chan), 1);
+    }
+}
+
+inline void UpdateControllerRumble(float dt) {
+    if (g_rumbleTimer > 0.0f) {
+        g_rumbleTimer -= dt;
+        if (g_rumbleTimer <= 0.0f) {
+            g_rumbleTimer = 0.0f;
+            uint8_t stopPattern[15]{};
+            VPADControlMotor(VPAD_CHAN_0, stopPattern, 120);
+            for (int chan = 0; chan < 4; chan++) {
+                WPADControlMotor(static_cast<WPADChan>(chan), 0);
+            }
+        }
+    }
 }
 
 inline UnifiedInput PollAllControllers(VPADStatus* outVpad = nullptr, KPADStatus* outKpad = nullptr) {
@@ -158,70 +193,4 @@ inline std::string ShowNativeWiiUKeyboard(SDL_Renderer* renderer, const char16_t
     FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
     std::free(fsClient);
     return resultUtf8;
-}
-
-inline void ShowNativeWiiUError(SDL_Renderer* renderer, const char16_t* errorTitle, const char16_t* errorMessage) {
-    FSInit();
-    FSClient* fsClient = static_cast<FSClient*>(std::malloc(sizeof(FSClient)));
-    if (!fsClient) return;
-    std::memset(fsClient, 0, sizeof(FSClient));
-    FSAddClient(fsClient, FS_ERROR_FLAG_NONE);
-
-    uint32_t workMemSize = nn::erreula::GetWorkMemorySize();
-    void* workMem = memalign(0x40, workMemSize);
-    if (!workMem) {
-        FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
-        std::free(fsClient);
-        return;
-    }
-
-    nn::erreula::CreateArg createArg{};
-    createArg.region = nn::erreula::RegionType::USA;
-    createArg.language = nn::erreula::LangType::English;
-    createArg.workMemory = workMem;
-    createArg.fsClient = fsClient;
-
-    if (!nn::erreula::Create(createArg)) {
-        std::free(workMem);
-        FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
-        std::free(fsClient);
-        return;
-    }
-
-    nn::erreula::AppearArg appearArg{};
-    appearArg.errorArg.errorType = nn::erreula::ErrorType::Message;
-    appearArg.errorArg.renderTarget = nn::erreula::RenderTarget::Both;
-    appearArg.errorArg.errorTitle = errorTitle;
-    appearArg.errorArg.errorMessage = errorMessage;
-    appearArg.errorArg.button1Label = u"OK";
-    nn::erreula::AppearErrorViewer(appearArg);
-
-    while (WHBProcIsRunning()) {
-        VPADStatus vpad{};
-        KPADStatus kpad{};
-        PollAllControllers(&vpad, &kpad);
-
-        nn::erreula::ControllerInfo info{};
-        info.vpad = &vpad;
-        info.kpad[0] = &kpad;
-        nn::erreula::Calc(info);
-
-        if (nn::erreula::IsDecideSelectButtonError() ||
-            nn::erreula::IsDecideSelectLeftButtonError() ||
-            nn::erreula::IsDecideSelectRightButtonError()) {
-            nn::erreula::DisappearErrorViewer();
-            break;
-        }
-
-        SDL_SetRenderDrawColor(renderer, 12, 28, 68, 255);
-        SDL_RenderClear(renderer);
-        nn::erreula::DrawTV();
-        nn::erreula::DrawDRC();
-        SDL_RenderPresent(renderer);
-    }
-
-    nn::erreula::Destroy();
-    std::free(workMem);
-    FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
-    std::free(fsClient);
 }
