@@ -152,7 +152,7 @@ struct NintendoMiiPresenter {
 
     void Update(float dt) {
         time += dt;
-        if (popTimer < 1.0f) popTimer = std::min(1.0f, popTimer + dt * 2.4f);
+        if (popTimer < 1.0f) popTimer = std::min(1.0f, popTimer + dt * 2.2f);
 
         blinkTimer += dt;
         if (!isBlinking && blinkTimer >= 3.4f) {
@@ -164,12 +164,11 @@ struct NintendoMiiPresenter {
         }
 
         float pop = EaseOutBack(popTimer);
-        bool glancingAtPaper = (std::sin(time * 1.15f) > 0.42f) && !isTalking;
-        float talkBounce = isTalking ? std::abs(std::sin(time * 15.0f)) * -5.0f : 0.0f;
-        float idleFloat  = std::sin(time * 2.4f) * 2.5f;
+        float breathe = std::sin(time * 2.1f);
+        float talkBounce = isTalking ? (std::sin(time * 13.5f) * 0.5f + 0.5f) * -2.8f : 0.0f;
 
-        headOffsetY  = (glancingAtPaper ? 6.0f : 0.0f) + talkBounce + idleFloat - (1.0f - pop) * 18.0f;
-        paperOffsetY = (glancingAtPaper ? -3.0f : 2.0f) + idleFloat * 0.5f + (1.0f - pop) * 20.0f;
+        headOffsetY  = breathe * 1.3f + talkBounce - (1.0f - pop) * 14.0f;
+        paperOffsetY = -std::abs(breathe) * 1.8f + (1.0f - pop) * 12.0f;
     }
 
     static void DrawFilledCircle(SDL_Renderer* renderer, int cx, int cy, int radius) {
@@ -282,43 +281,62 @@ struct NintendoMiiPresenter {
 
     void RenderLoadingScreen(SDL_Renderer* renderer, TTF_Font* fontMed, TTF_Font* fontSmall,
                              int screenW, int screenH, float animTime, const std::string& statusText) {
-        for (int y = 0; y < screenH; y += 4) {
-            float ratio = static_cast<float>(y) / screenH;
-            Uint8 r = static_cast<Uint8>(244 - ratio * 48);
-            Uint8 g = static_cast<Uint8>(250 - ratio * 24);
-            Uint8 b = static_cast<Uint8>(255);
-            SDL_SetRenderDrawColor(renderer, r, g, b, 255);
-            SDL_Rect band = { 0, y, screenW, 4 };
-            SDL_RenderFillRect(renderer, &band);
+        // Official Wii U System Off-White / Cool-Gray Studio Canvas
+        SDL_SetRenderDrawColor(renderer, 243, 246, 250, 255);
+        SDL_RenderClear(renderer);
+
+        // Subtle Wii U OS micro-dot grid texture
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(renderer, 198, 212, 228, 120);
+        for (int gy = 16; gy < screenH; gy += 24) {
+            for (int gx = 16; gx < screenW; gx += 24) {
+                SDL_Rect dot = { gx, gy, 2, 2 };
+                SDL_RenderFillRect(renderer, &dot);
+            }
         }
 
-        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-        for (int i = 0; i < 7; i++) {
-            int bx = ((i * 211 + static_cast<int>(animTime * (14 + i * 2))) % (screenW + 140)) - 70;
-            int by = screenH - ((i * 113 + static_cast<int>(animTime * (20 + i * 3))) % (screenH + 140)) + 70;
-            int br = 30 + (i % 3) * 18;
-            SDL_SetRenderDrawColor(renderer, 110, 195, 255, 28);
-            DrawFilledCircle(renderer, bx, by, br);
-        }
+        // Thin Wii U cyan accent bar along bottom edge
+        SDL_SetRenderDrawColor(renderer, 0, 154, 199, 255);
+        SDL_Rect bottomAccent = { 0, screenH - 6, screenW, 6 };
+        SDL_RenderFillRect(renderer, &bottomAccent);
 
         int cx = screenW / 2;
-        int cy = screenH / 2 - 22;
-        const int numDots = 12;
-        for (int i = 0; i < numDots; i++) {
-            float angle = (static_cast<float>(i) / numDots) * 6.28318f;
-            float phase = std::fmod(animTime * 1.8f - static_cast<float>(i) / numDots + 10.0f, 1.0f);
-            float pulse = std::max(0.2f, 1.0f - phase);
-            int dotR = static_cast<int>(4 + pulse * 5);
-            int dx = cx + static_cast<int>(std::cos(angle) * 44.0f);
-            int dy = cy + static_cast<int>(std::sin(angle) * 44.0f);
+        int cy = screenH / 2 - 38;
 
-            SDL_SetRenderDrawColor(renderer, 30, 150, 235, static_cast<Uint8>(60 + pulse * 195));
-            DrawFilledCircle(renderer, dx, dy, dotR);
+        // Clean Minimalist MiiWeather Channel Crest (Sun + Cloud Emblem)
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        DrawFilledCircle(renderer, cx, cy, 46);
+        for (int a = 0; a < 360; a += 2) {
+            float rad = a * 3.14159f / 180.0f;
+            int rx = cx + static_cast<int>(std::cos(rad) * 46.0f);
+            int ry = cy + static_cast<int>(std::sin(rad) * 46.0f);
+            SDL_SetRenderDrawColor(renderer, 0, 154, 199, 180);
+            SDL_RenderDrawPoint(renderer, rx, ry);
+        }
+        SDL_SetRenderDrawColor(renderer, 255, 196, 38, 255);
+        DrawFilledCircle(renderer, cx - 10, cy - 8, 13);
+        SDL_SetRenderDrawColor(renderer, 86, 174, 232, 255);
+        DrawFilledCircle(renderer, cx + 6, cy + 5, 13);
+        DrawFilledCircle(renderer, cx - 6, cy + 8, 10);
+        DrawFilledCircle(renderer, cx + 16, cy + 8, 10);
+
+        // Official Wii U Thin Rotating Crescent Spinner
+        int spinY = cy + 74;
+        const int segs = 16;
+        for (int i = 0; i < segs; i++) {
+            float angle = (static_cast<float>(i) / segs) * 6.28318f + animTime * 4.2f;
+            float fade = static_cast<float>(i) / segs;
+            int sx = cx + static_cast<int>(std::cos(angle) * 14.0f);
+            int sy = spinY + static_cast<int>(std::sin(angle) * 14.0f);
+            SDL_SetRenderDrawColor(renderer, 0, 154, 199, static_cast<Uint8>(fade * 245));
+            DrawFilledCircle(renderer, sx, sy, 2);
         }
 
-        DrawTextSimple(renderer, fontMed, statusText, cx, cy + 68, { 35, 70, 120, 255 }, true);
-        DrawTextSimple(renderer, fontSmall, "MiiWeather", cx, cy + 102, { 100, 145, 190, 255 }, true);
+        // Clean Nintendo System Typography ("Welcome, [NNID NAME]" + "Please Wait!")
+        DrawTextSimple(renderer, fontMed, statusText, cx, spinY + 28, { 44, 53, 64, 255 }, true);
+        DrawTextSimple(renderer, fontSmall, "Please Wait!", cx, spinY + 62, { 110, 123, 139, 255 }, true);
     }
+
     static void DrawWeatherIcon(SDL_Renderer* renderer, int wmoCode, bool dayTime, int cx, int cy, int scale) {
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         if (wmoCode == 0) {
@@ -472,6 +490,7 @@ struct NintendoMiiPresenter {
             }
         }
     }
+
     void RenderBackdrop(SDL_Renderer* renderer, int screenW, int screenH) {
         static SDL_Texture* skyTex = nullptr;
         static int cachedKey = -1;
@@ -564,9 +583,8 @@ struct NintendoMiiPresenter {
         SDL_RenderSetClipRect(renderer, &box);
 
         int cx = box.x + box.w / 2 - 12;
-        int baseY = box.y + box.h - 22;
-        int headOffY = static_cast<int>(headOffsetY);
-        int paperOffY = static_cast<int>(paperOffsetY);
+        int deskTopY = box.y + box.h - 32;
+        int headOffY = static_cast<int>(std::round(headOffsetY));
 
         EnsureMiiSpritesLoaded(renderer, mii.folderName);
         MiiExpr expr = GetMiiExpression();
@@ -578,10 +596,11 @@ struct NintendoMiiPresenter {
         else if (expr == MiiExpr::Blink && texBlink) activeSprite = texBlink;
 
         if (activeSprite) {
-            SDL_Rect sprDst = { box.x + 14, box.y + 24 + headOffY / 2, box.w - 28, box.h - 46 };
+            SDL_Rect sprDst = { box.x + 14, box.y + 24 + headOffY / 2, box.w - 28, box.h - 54 };
             SDL_RenderCopy(renderer, activeSprite, nullptr, &sprDst);
         } else {
-            int torsoTopY = baseY - 66 + headOffY / 3;
+            // 1. Balanced Medium-Build Mii Trapezoid Suit Torso
+            int torsoTopY = deskTopY - 52 + headOffY / 3;
             int torsoH = 54;
             for (int row = 0; row < torsoH; row++) {
                 float t = static_cast<float>(row) / torsoH;
@@ -595,6 +614,7 @@ struct NintendoMiiPresenter {
             DrawFilledCircle(renderer, cx - 21, torsoTopY + 8, 9);
             DrawFilledCircle(renderer, cx + 21, torsoTopY + 8, 9);
 
+            // Crisp White V-Collar & Royal-Blue Tie
             SDL_SetRenderDrawColor(renderer, 246, 249, 255, 255);
             for (int row = 0; row < 24; row++) {
                 int halfW = 13 - row / 2;
@@ -606,6 +626,7 @@ struct NintendoMiiPresenter {
             SDL_RenderFillRect(renderer, &tieKnot);
             SDL_RenderFillRect(renderer, &tieBody);
 
+            // 2. Balanced Medium Mii Oval Head (rx = 34, ry = 41) + Full Wrap-Around Hair
             int headX = cx;
             int headY = torsoTopY - 41 + headOffY;
             int headRx = 34;
@@ -649,6 +670,7 @@ struct NintendoMiiPresenter {
             SDL_SetRenderDrawColor(renderer, 126, 92, 62, 170);
             DrawFilledEllipse(renderer, headX - 4, headY - 33, 18, 3);
 
+            // 3. Thick Angled Dark Eyebrows
             int eyeY = headY - 1;
             int browY = eyeY - 11;
             SDL_SetRenderDrawColor(renderer, 34, 22, 14, 255);
@@ -741,15 +763,75 @@ struct NintendoMiiPresenter {
                 }
             }
         }
+        // 6. Real TODAY-Show Style Broadcast Desk with Per-Pixel Studio Tempered Glass Shine
+        int deskX = box.x + 6;
+        int deskW = box.w - 12;
+        int deskH = 26;
 
-        int paperW = 112;
-        int paperH = 56;
+        static SDL_Texture* deskGlassTex = nullptr;
+        static int cachedDeskW = 0;
+        if (!deskGlassTex || cachedDeskW != deskW) {
+            if (deskGlassTex) SDL_DestroyTexture(deskGlassTex);
+            cachedDeskW = deskW;
+            SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, deskW, deskH, 32, SDL_PIXELFORMAT_RGBA8888);
+            if (s) {
+                Uint32* px = static_cast<Uint32*>(s->pixels);
+                float rad = 9.0f;
+                for (int y = 0; y < deskH; y++) {
+                    for (int x = 0; x < deskW; x++) {
+                        float cxClamped = std::max(rad, std::min(static_cast<float>(deskW) - 1.0f - rad, static_cast<float>(x)));
+                        float cyClamped = std::max(rad, std::min(static_cast<float>(deskH) - 1.0f - rad, static_cast<float>(y)));
+                        float dist = std::sqrt((x - cxClamped) * (x - cxClamped) + (y - cyClamped) * (y - cyClamped));
+                        if (dist > rad + 0.5f) {
+                            px[y * deskW + x] = SDL_MapRGBA(s->format, 0, 0, 0, 0);
+                            continue;
+                        }
+                        float edgeAA = std::min(1.0f, (rad + 0.5f - dist) * 1.4f);
+                        float nx = (static_cast<float>(x) / (deskW - 1)) * 2.0f - 1.0f;
+                        float curveShade = 0.72f + 0.28f * (1.0f - nx * nx);
+
+                        float r = 18.0f * curveShade;
+                        float g = 58.0f * curveShade;
+                        float b = 132.0f * curveShade;
+
+                        float topFresnel = std::exp(-static_cast<float>(y) * 0.52f) * 0.68f;
+                        float diagCoord = (static_cast<float>(x) * 0.42f + static_cast<float>(y) * 1.35f) - 28.0f;
+                        float softSpot = std::exp(-(diagCoord * diagCoord) / 260.0f) * 0.34f;
+                        float bottomGlow = std::exp(-static_cast<float>(deskH - 1 - y) * 0.45f) * 0.26f;
+
+                        float shine = topFresnel + softSpot;
+                        r = std::min(255.0f, r + shine * 215.0f + bottomGlow * 35.0f);
+                        g = std::min(255.0f, g + shine * 232.0f + bottomGlow * 145.0f);
+                        b = std::min(255.0f, b + shine * 250.0f + bottomGlow * 220.0f);
+
+                        Uint8 alpha = static_cast<Uint8>(edgeAA * (215.0f + shine * 38.0f));
+                        px[y * deskW + x] = SDL_MapRGBA(s->format,
+                            static_cast<Uint8>(r), static_cast<Uint8>(g), static_cast<Uint8>(b), alpha);
+                    }
+                }
+                deskGlassTex = SDL_CreateTextureFromSurface(renderer, s);
+                SDL_SetTextureBlendMode(deskGlassTex, SDL_BLENDMODE_BLEND);
+                SDL_FreeSurface(s);
+            }
+        }
+
+        DrawRoundedFill(renderer, { deskX + 2, deskTopY + 3, deskW - 4, deskH }, 9, { 5, 12, 30, 130 });
+        if (deskGlassTex) {
+            SDL_Rect deskDst = { deskX, deskTopY, deskW, deskH };
+            SDL_RenderCopy(renderer, deskGlassTex, nullptr, &deskDst);
+        }
+        SDL_SetRenderDrawColor(renderer, 235, 52, 58, 255);
+        DrawFilledCircle(renderer, deskX + 12, deskTopY + 18, 3);
+
+        // 7. Folded Weather Newspaper Resting Cleanly ABOVE the Desk (Zero Clipping!)
+        int paperW = 108;
+        int paperH = 50;
         int paperX = cx - paperW / 2;
-        int paperY = baseY - 34 + paperOffY;
+        int paperY = deskTopY - paperH + 2 + static_cast<int>(std::round(paperOffsetY));
 
-        DrawRoundedFill(renderer, { paperX + 3, paperY + 4, paperW, paperH }, 6, { 8, 16, 36, 110 });
-        DrawRoundedFill(renderer, { paperX, paperY, paperW, paperH }, 6, { 244, 241, 230, 255 });
-        SDL_SetRenderDrawColor(renderer, 228, 224, 212, 255);
+        DrawRoundedFill(renderer, { paperX + 2, paperY + 3, paperW, paperH }, 5, { 8, 16, 36, 95 });
+        DrawRoundedFill(renderer, { paperX, paperY, paperW, paperH }, 5, { 246, 243, 233, 255 });
+        SDL_SetRenderDrawColor(renderer, 230, 226, 214, 255);
         SDL_Rect rightPage = { paperX + paperW / 2, paperY + 2, paperW / 2 - 2, paperH - 4 };
         SDL_RenderFillRect(renderer, &rightPage);
 
@@ -762,26 +844,25 @@ struct NintendoMiiPresenter {
 
         SDL_SetRenderDrawColor(renderer, 165, 172, 184, 255);
         for (int r = 0; r < 4; r++) {
-            SDL_Rect colL = { paperX + 6, paperY + 17 + r * 8, 42, 3 };
+            SDL_Rect colL = { paperX + 6, paperY + 16 + r * 8, 40, 3 };
             SDL_RenderFillRect(renderer, &colL);
         }
         SDL_SetRenderDrawColor(renderer, 85, 165, 235, 255);
-        SDL_Rect photoBox = { paperX + paperW / 2 + 6, paperY + 17, 40, 27 };
+        SDL_Rect photoBox = { paperX + paperW / 2 + 6, paperY + 16, 38, 25 };
         SDL_RenderFillRect(renderer, &photoBox);
         DrawWeatherIcon(renderer, (weather == WeatherType::Sunny) ? 0 : 3, isDay,
-                        photoBox.x + 20, photoBox.y + 13, 7);
+                        photoBox.x + 19, photoBox.y + 12, 6);
 
         SDL_SetRenderDrawColor(renderer, 224, 184, 152, 255);
-        DrawFilledCircle(renderer, paperX - 3, paperY + 25, 10);
-        DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 25, 10);
+        DrawFilledCircle(renderer, paperX - 3, paperY + 24, 10);
+        DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 24, 10);
 
         SDL_SetRenderDrawColor(renderer, 252, 222, 196, 255);
-        DrawFilledCircle(renderer, paperX - 4, paperY + 24, 8);
-        DrawFilledCircle(renderer, paperX + paperW + 2, paperY + 24, 8);
+        DrawFilledCircle(renderer, paperX - 4, paperY + 23, 8);
+        DrawFilledCircle(renderer, paperX + paperW + 2, paperY + 23, 8);
 
-        int deskTopY = box.y + box.h - 15;
-        DrawRoundedFill(renderer, { box.x + 8, deskTopY, box.w - 16, 12 }, 6, { 35, 115, 205, 185 });
-        DrawCoffeeMugWithRealSteam(renderer, box.x + box.w - 54, deskTopY + 2, time);
+        // 8. 3D Porcelain Coffee Mug with Rising Steam Resting on Right Side of Desk
+        DrawCoffeeMugWithRealSteam(renderer, box.x + box.w - 52, deskTopY + 1, time);
 
         DrawRoundedFill(renderer, { box.x + 12, box.y + 8, box.w - 24, 24 }, 10, { 10, 24, 58, 175 });
         DrawTextSimple(renderer, fontSmall, mii.name, box.x + box.w / 2, box.y + 10, { 255, 255, 255, 255 }, true);
