@@ -105,11 +105,9 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
         pos = q2 + 1;
     }
     return out;
-}
-
-bool HasActiveInternetConnection() {
-    nn::ac::Status status = nn::ac::STATUS_OK;
-    if (nn::ac::GetConnectStatus(&status).IsFailure() || status != nn::ac::STATUS_OK) {
+} bool HasActiveInternetConnection() {
+    bool connected = false;
+    if (nn::ac::IsApplicationConnected(&connected).IsFailure() || !connected) {
         return false;
     }
 
@@ -128,6 +126,7 @@ bool HasActiveInternetConnection() {
     curl_easy_cleanup(curl);
     return (res == CURLE_OK);
 }
+
 LiveWeather FetchLiveWeather(double lat, double lon) {
     LiveWeather result;
     result.isOnline = HasActiveInternetConnection();
