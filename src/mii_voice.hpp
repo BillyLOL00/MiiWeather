@@ -73,12 +73,14 @@ inline Mix_Chunk* SynthesizeMiiSyllable(double pitchHz, char vowel, bool hasCons
 
 class MiiGibberishSpeaker {
 public:
-    void StartSpeaking(const std::string& text, uint8_t miiHeight, uint8_t miiBuild) {
+    void StartSpeaking(const std::string& text, uint8_t miiHeight, uint8_t miiBuild,
+                       bool isFemale) {
         Stop();
         queueText_ = text;
         cursor_ = 0;
-        basePitch_ = 255.0 - (static_cast<double>(miiHeight) / 127.0) * 115.0;
-        syllableMs_ = 60 + (miiBuild * 16) / 127;
+        const double heightOffset = (static_cast<double>(miiHeight) - 64.0) * 0.22;
+        basePitch_ = (isFemale ? 235.0 : 155.0) + heightOffset;
+        syllableMs_ = (isFemale ? 56 : 66) + (miiBuild * 10) / 127;
         pauseTicksRemaining_ = 0;
         activeChannel_ = -1;
         speaking_ = true;
