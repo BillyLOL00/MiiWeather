@@ -347,7 +347,7 @@ int main(int argc, char** argv) {
     std::string currentScript;
     float tickerScrollX = 0.0f;
     float clockSecondsAccum = 0.0f;
-
+    float zipErrorBannerTimer = 0.0f;
     auto BuildGreetingBanner = [&](int hour24, int minute) -> std::string {
         int hour12 = hour24 % 12;
         if (hour12 == 0) hour12 = 12;
@@ -433,6 +433,10 @@ int main(int argc, char** argv) {
                 presenter.localHour = currentWx.localHour;
             }
         }
+        UpdateControllerRumble(dt);
+        if (zipErrorBannerTimer > 0.0f) {
+            zipErrorBannerTimer = std::max(0.0f, zipErrorBannerTimer - dt);
+        }
 
         UnifiedInput input = PollAllControllers();
         if (input.right) {
@@ -466,7 +470,9 @@ int main(int argc, char** argv) {
                     customLon = fLon;
                     TriggerForecastUpdate(false);
                 } else {
-                    ShowNativeWiiUError(renderer, u"MiiWeather", u"Sorry, No Such ZIP Or Place Exists!");
+                    zipErrorBannerTimer = 3.6f;
+                    TriggerFullControllerRumble(0.45f);
+
                 }
             }
         }
@@ -569,6 +575,19 @@ int main(int argc, char** argv) {
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 210);
         DrawButtonBadge(70,  624, { 45, 145, 235, 255 }, "A", "Refresh");
         DrawButtonBadge(235, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
+        if (zipErrorBannerTimer > 0.0f) {
+            Uint8 alpha = (zipErrorBannerTimer < 0.5f)
+                ? static_cast<Uint8>((zipErrorBannerTimer / 0.5f) * 210.0f)
+                : 210;
+            SDL_Rect errPill = { 56, 562, 430, 34 };
+            NintendoMiiPresenter::DrawRoundedFill(renderer, errPill, 14, { 165, 34, 48, alpha });
+            NintendoMiiPresenter::DrawRoundedOutline(renderer, errPill, 14, { 255, 165, 175, alpha });
+            SDL_SetRenderDrawColor(renderer, 255, 110, 120, alpha);
+            NintendoMiiPresenter::DrawFilledCircle(renderer, errPill.x + 18, errPill.y + 17, 5);
+            NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall,
+                "Sorry, No Such ZIP Or Place Exists!", errPill.x + 32, errPill.y + 6, { 255, 245, 245, alpha });
+        }
+
 
         NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
             "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
