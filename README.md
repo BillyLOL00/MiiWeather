@@ -1,4 +1,4 @@
-# MiiWeather
+# MiiWeather Beta 4
 
 A Wii U weather app starring the active NNID Mii, using its saved face, hair,
 clothing color, and gender to personalize the on-screen reporter and synthetic
@@ -22,3 +22,6 @@ availability, so a failed HTTPS request is not mistaken for a disconnected
 console. HTTPS certificate checks remain enabled and use a bundled Mozilla
 public CA trust store; if certificate validation still fails, check that the
 Wii U's system date and time are correct.
+
+The Beta 4 forecast board includes a seven-day Open-Meteo outlook, animated
+loading and newsroom scenes, and synthesized 48 kHz Mii-style voice blips.

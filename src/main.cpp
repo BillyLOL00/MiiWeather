@@ -14,6 +14,8 @@
 #include <SDL2/SDL_ttf.h>
 #include <curl/curl.h>
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +25,7 @@
 #include <vector>
 
 #include "locations.hpp"
-#include "mii_voice.hpp"
+#include "MiiVoice.hpp"
 #include "nintendo_mii_presenter.hpp"
 #include "trusted_roots.hpp"
 
@@ -34,6 +36,17 @@ struct LiveWeather {
     int wmoCode = 0;
     const char* description = "Unavailable";
     std::string statusText = "Weather data unavailable";
+    size_t dayCount = 0;
+    std::array<int, 7> dailyCode = {};
+    std::array<double, 7> dailyHighF = {};
+    std::array<double, 7> dailyLowF = {};
+    std::array<std::string, 7> dailyDate = {};
+};
+
+struct LoadingContext {
+    SDL_Renderer* renderer = nullptr;
+    TTF_Font* font = nullptr;
+    Uint64 startCounter = 0;
 };
 
 struct AccountMiiProfile {
@@ -70,6 +83,65 @@ static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, voi
 static bool HasNetworkAddress() {
     uint32_t address = 0;
     return nn::ac::GetAssignedAddress(&address).IsSuccess() && address != 0;
+}
+
+static int LoadingProgressCallback(void* context, curl_off_t downloadTotal,
+                                   curl_off_t downloadNow, curl_off_t uploadTotal,
+                                   curl_off_t uploadNow);
+
+static bool JsonNumberArray(const std::string& json, const char* key,
+                            double* values, size_t capacity, size_t* count) {
+    if (!values || !count) return false;
+    const std::string token = std::string("\"") + key + "\"";
+    size_t pos = json.find(token);
+    if (pos == std::string::npos) return false;
+    pos = json.find('[', pos + token.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+
+    size_t parsed = 0;
+    while (pos < json.size()) {
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\n' ||
+               json[pos] == '\r' || json[pos] == '\t' || json[pos] == ',')) {
+            ++pos;
+        }
+        if (pos == json.size() || json[pos] == ']') break;
+        if (parsed == capacity) return false;
+        char* end = nullptr;
+        const double value = std::strtod(json.c_str() + pos, &end);
+        if (end == json.c_str() + pos) return false;
+        values[parsed++] = value;
+        pos = static_cast<size_t>(end - json.c_str());
+    }
+    *count = parsed;
+    return parsed > 0;
+}
+
+static bool JsonStringArray(const std::string& json, const char* key,
+                            std::string* values, size_t capacity, size_t* count) {
+    if (!values || !count) return false;
+    const std::string token = std::string("\"") + key + "\"";
+    size_t pos = json.find(token);
+    if (pos == std::string::npos) return false;
+    pos = json.find('[', pos + token.size());
+    if (pos == std::string::npos) return false;
+    ++pos;
+
+    size_t parsed = 0;
+    while (pos < json.size()) {
+        while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\n' ||
+               json[pos] == '\r' || json[pos] == '\t' || json[pos] == ',')) {
+            ++pos;
+        }
+        if (pos == json.size() || json[pos] == ']') break;
+        if (json[pos] != '"' || parsed == capacity) return false;
+        const size_t end = json.find('"', pos + 1);
+        if (end == std::string::npos) return false;
+        values[parsed++] = json.substr(pos + 1, end - pos - 1);
+        pos = end + 1;
+    }
+    *count = parsed;
+    return parsed > 0;
 }
 
 static std::string MiiIdToHex(const FFLiMiiDataCore& mii, nn::act::SlotNo slot) {
@@ -182,6 +254,14 @@ static bool IsValidPostalCode(const std::string& postalCode, bool canada) {
         if (!valid) return false;
     }
     return true;
+}
+
+static VoiceMood VoiceMoodFromWmo(int code) {
+    if (code <= 2) return VoiceMood::Happy;
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) {
+        return VoiceMood::Worried;
+    }
+    return VoiceMood::Neutral;
 }
 
 static bool ReadConfigLine(FILE* file, std::string* value) {
@@ -377,7 +457,8 @@ static const char* DescribeWMOCode(int code) {
     return "mild";
 }
 
-LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) {
+LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected,
+                            LoadingContext* loading = nullptr) {
     LiveWeather result;
     result.networkConnected = networkConnected;
     if (!networkConnected) {
@@ -393,10 +474,12 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
         return result;
     }
 
-    char url[256];
+    char url[512];
     std::snprintf(url, sizeof(url),
         "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-        "&current=temperature_2m,weather_code&temperature_unit=fahrenheit",
+        "&current=temperature_2m,weather_code"
+        "&daily=weather_code,temperature_2m_max,temperature_2m_min"
+        "&temperature_unit=fahrenheit&timezone=auto",
         loc.lat, loc.lon);
 
     std::string response;
@@ -406,6 +489,11 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    if (loading && loading->renderer) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, LoadingProgressCallback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, loading);
+    }
 
     CURLcode curlResult = CURLE_OK;
     if (!ConfigureCurlTls(curl)) {
@@ -426,6 +514,35 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc, bool networkConnected) 
             size_t codePos = response.find("\"weather_code\":", curPos);
             if (codePos != std::string::npos) {
                 result.wmoCode = std::atoi(response.c_str() + codePos + 15);
+            }
+        }
+
+        size_t dailyPos = response.find("\"daily\"");
+        if (dailyPos != std::string::npos) {
+            const std::string daily = response.substr(dailyPos);
+            std::array<double, 7> codes = {};
+            std::array<double, 7> highs = {};
+            std::array<double, 7> lows = {};
+            size_t codeCount = 0;
+            size_t highCount = 0;
+            size_t lowCount = 0;
+            size_t dateCount = 0;
+            const bool hasCodes = JsonNumberArray(daily, "weather_code", codes.data(),
+                                                   codes.size(), &codeCount);
+            const bool hasHighs = JsonNumberArray(daily, "temperature_2m_max", highs.data(),
+                                                   highs.size(), &highCount);
+            const bool hasLows = JsonNumberArray(daily, "temperature_2m_min", lows.data(),
+                                                  lows.size(), &lowCount);
+            const bool hasDates = JsonStringArray(daily, "time", result.dailyDate.data(),
+                                                   result.dailyDate.size(), &dateCount);
+            if (hasCodes && hasHighs && hasLows && hasDates) {
+                result.dayCount = std::min({codeCount, highCount, lowCount, dateCount,
+                                            result.dailyCode.size()});
+                for (size_t i = 0; i < result.dayCount; ++i) {
+                    result.dailyCode[i] = static_cast<int>(codes[i]);
+                    result.dailyHighF[i] = highs[i];
+                    result.dailyLowF[i] = lows[i];
+                }
             }
         }
     }
@@ -550,6 +667,349 @@ void DrawText(SDL_Renderer* renderer, TTF_Font* font, const std::string& text,
     }
     SDL_FreeSurface(surf);
 }
+
+static void RenderLoadingFrame(LoadingContext* context, float time) {
+    if (!context || !context->renderer) return;
+    SDL_Renderer* renderer = context->renderer;
+    for (int y = 0; y < 720; y += 4) {
+        const float ratio = static_cast<float>(y) / 720.0f;
+        SDL_SetRenderDrawColor(renderer,
+            static_cast<Uint8>(250 - ratio * 20),
+            static_cast<Uint8>(253 - ratio * 16),
+            255, 255);
+        SDL_Rect band = { 0, y, 1280, 4 };
+        SDL_RenderFillRect(renderer, &band);
+    }
+
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    for (int i = 0; i < 12; ++i) {
+        const float phase = time * (0.24f + (i % 4) * 0.04f) + i * 0.73f;
+        const int x = static_cast<int>(std::fmod(i * 137.0f +
+            std::sin(phase) * 35.0f + 1280.0f, 1280.0f));
+        const int y = 120 + static_cast<int>(std::fmod(i * 83.0f +
+            std::sin(phase * 0.8f) * 24.0f + 540.0f, 540.0f));
+        const int radius = 9 + (i % 4) * 7;
+        SDL_SetRenderDrawColor(renderer, 105, 202, 241, 42);
+        NintendoMiiPresenter::DrawFilledCircle(renderer, x, y, radius);
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 95);
+        SDL_RenderDrawLine(renderer, x - radius / 2, y - radius / 2,
+                           x + radius / 2, y - radius / 2);
+    }
+
+    const int centerX = 640;
+    const int centerY = 335;
+    for (int i = 0; i < 16; ++i) {
+        const float angle = time * 1.7f + i * (6.2831853f / 16.0f);
+        const float pulse = 0.72f + 0.28f * std::sin(time * 4.0f - i * 0.45f);
+        const int radius = 76;
+        const int x = centerX + static_cast<int>(std::cos(angle) * radius);
+        const int y = centerY + static_cast<int>(std::sin(angle) * radius);
+        const int dotRadius = 4 + static_cast<int>(pulse * 5.0f);
+        SDL_SetRenderDrawColor(renderer, 18, static_cast<Uint8>(140 + pulse * 90),
+                               235, 255);
+        NintendoMiiPresenter::DrawFilledCircle(renderer, x, y, dotRadius);
+    }
+    DrawText(renderer, context->font, "Connecting...", centerX, centerY + 105,
+             { 42, 99, 151, 255 }, true);
+    SDL_RenderPresent(renderer);
+}
+
+static int LoadingProgressCallback(void* context, curl_off_t, curl_off_t,
+                                   curl_off_t, curl_off_t) {
+    auto* loading = static_cast<LoadingContext*>(context);
+    if (!WHBProcIsRunning()) return 1;
+    const Uint64 now = SDL_GetPerformanceCounter();
+    const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
+    const float elapsed = frequency > 0.0
+        ? static_cast<float>(now - loading->startCounter) / static_cast<float>(frequency)
+        : 0.0f;
+    RenderLoadingFrame(loading, elapsed);
+    return 0;
+}
+
+static const char* DayName(const std::string& date, size_t index) {
+    static const char* names[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
+    if (index == 0) return "TODAY";
+    if (date.size() < 10) return "DAY";
+    const int year = std::atoi(date.substr(0, 4).c_str());
+    const int month = std::atoi(date.substr(5, 2).c_str());
+    const int day = std::atoi(date.substr(8, 2).c_str());
+    if (year < 1 || month < 1 || month > 12 || day < 1 || day > 31) return "DAY";
+    static const int offsets[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+    const int adjustedYear = year - (month < 3 ? 1 : 0);
+    const int weekday = (adjustedYear + adjustedYear / 4 - adjustedYear / 100 +
+                         adjustedYear / 400 + offsets[month - 1] + day) % 7;
+    return names[weekday];
+}
+
+static const char* ShortWeatherLabel(int code) {
+    if (code == 0) return "CLEAR";
+    if (code == 1 || code == 2) return "PARTLY CLOUDY";
+    if (code == 3) return "CLOUDY";
+    if (code == 45 || code == 48) return "FOG";
+    if (code >= 51 && code <= 67) return "RAIN";
+    if (code >= 71 && code <= 77 || code == 85 || code == 86) return "SNOW";
+    if (code >= 80 && code <= 82) return "SHOWERS";
+    if (code >= 95) return "STORM";
+    return "WEATHER";
+}
+
+static void DrawWeatherIcon(SDL_Renderer* renderer, int code, int cx, int cy) {
+    if (code == 0 || code == 1 || code == 2) {
+        SDL_SetRenderDrawColor(renderer, 255, 210, 78, 255);
+        NintendoMiiPresenter::DrawFilledCircle(renderer, cx, cy, 18);
+        for (int ray = 0; ray < 8; ++ray) {
+            const float angle = ray * 0.785398f;
+            SDL_RenderDrawLine(renderer,
+                cx + static_cast<int>(std::cos(angle) * 23),
+                cy + static_cast<int>(std::sin(angle) * 23),
+                cx + static_cast<int>(std::cos(angle) * 30),
+                cy + static_cast<int>(std::sin(angle) * 30));
+        }
+    }
+
+    if (code >= 51 && code <= 67 || code >= 80 && code <= 82 || code >= 95) {
+        SDL_SetRenderDrawColor(renderer, 107, 183, 236, 255);
+    } else if (code >= 71 && code <= 77 || code == 85 || code == 86) {
+        SDL_SetRenderDrawColor(renderer, 237, 247, 255, 255);
+    } else if (code != 0 && code != 1) {
+        SDL_SetRenderDrawColor(renderer, 226, 239, 250, 255);
+    } else {
+        return;
+    }
+
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx - 15, cy + 12, 15);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx + 4, cy + 7, 19);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx + 20, cy + 13, 13);
+    SDL_Rect cloudBase = { cx - 21, cy + 11, 43, 14 };
+    SDL_RenderFillRect(renderer, &cloudBase);
+    if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) {
+        SDL_SetRenderDrawColor(renderer, 95, 196, 255, 255);
+        for (int drop = 0; drop < 3; ++drop) {
+            const int x = cx - 12 + drop * 12;
+            SDL_RenderDrawLine(renderer, x, cy + 31, x - 4, cy + 39);
+        }
+    }
+    if (code >= 71 && code <= 77) {
+        SDL_SetRenderDrawColor(renderer, 245, 251, 255, 255);
+        for (int flake = 0; flake < 3; ++flake) {
+            const int x = cx - 12 + flake * 12;
+            SDL_RenderDrawLine(renderer, x - 3, cy + 35, x + 3, cy + 35);
+            SDL_RenderDrawLine(renderer, x, cy + 32, x, cy + 38);
+        }
+    }
+}
+
+static void DrawForecastBackground(SDL_Renderer* renderer, float time, int weatherCode) {
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    const bool storm = weatherCode >= 95;
+    for (int y = 0; y < 720; y += 4) {
+        const float ratio = static_cast<float>(y) / 720.0f;
+        SDL_SetRenderDrawColor(renderer,
+            static_cast<Uint8>((storm ? 13 : 53) + ratio * 25),
+            static_cast<Uint8>((storm ? 34 : 145) + ratio * 37),
+            static_cast<Uint8>((storm ? 76 : 215) + ratio * 32), 255);
+        SDL_Rect band = { 0, y, 1280, 4 };
+        SDL_RenderFillRect(renderer, &band);
+    }
+
+    if (!storm) {
+        SDL_SetRenderDrawColor(renderer, 255, 235, 167, 20);
+        for (int ray = -2; ray <= 2; ++ray) {
+            const int x = 1010 + ray * 45;
+            SDL_RenderDrawLine(renderer, 1070, 35, x, 480);
+        }
+    }
+
+    for (int i = 0; i < 7; ++i) {
+        const float drift = std::fmod(time * (9.0f + i * 2.5f) + i * 207.0f, 1500.0f);
+        const int x = static_cast<int>(drift) - 110;
+        const int y = 84 + (i % 4) * 70 + static_cast<int>(std::sin(time * 0.42f + i) * 12);
+        const int scale = 15 + (i % 3) * 5;
+        SDL_SetRenderDrawColor(renderer, 232, 247, 255, 48);
+        NintendoMiiPresenter::DrawFilledEllipse(renderer, x, y, scale * 2, scale / 2);
+        NintendoMiiPresenter::DrawFilledEllipse(renderer, x + scale, y - scale / 4,
+                                                  scale, scale / 2);
+    }
+
+    const bool rainy = (weatherCode >= 51 && weatherCode <= 67) ||
+                       (weatherCode >= 80 && weatherCode <= 82) || storm;
+    const bool snowy = (weatherCode >= 71 && weatherCode <= 77) ||
+                       weatherCode == 85 || weatherCode == 86;
+    const int particleCount = rainy || snowy ? 46 : 14;
+    SDL_SetRenderDrawColor(renderer, snowy ? 238 : 147,
+                           snowy ? 249 : 212, 255, snowy ? 185 : 130);
+    for (int i = 0; i < particleCount; ++i) {
+        const float speed = snowy ? 36.0f + (i % 5) * 12.0f
+                                  : rainy ? 180.0f + (i % 7) * 38.0f
+                                          : 22.0f + (i % 4) * 11.0f;
+        const float driftX = i * 113.0f + std::sin(time * 0.7f + i) * 22.0f +
+                             std::fmod(time * (snowy ? 17.0f : 5.0f), 1280.0f) +
+                             1280.0f;
+        const int x = static_cast<int>(std::fmod(driftX, 1280.0f));
+        const int y = static_cast<int>(std::fmod(i * 67.0f + time * speed, 730.0f));
+        if (rainy) {
+            SDL_RenderDrawLine(renderer, x, y, x - 4, y + 11);
+        } else {
+            const int radius = snowy ? 2 : 1;
+            NintendoMiiPresenter::DrawFilledCircle(renderer, x, y, radius);
+        }
+    }
+
+    for (int layer = 0; layer < 4; ++layer) {
+        const int baseY = 535 + layer * 43;
+        const int offset = static_cast<int>(std::sin(time * (0.15f + layer * 0.08f)) * 28);
+        SDL_SetRenderDrawColor(renderer, 21 + layer * 9, 69 + layer * 12,
+                               122 + layer * 13, 255);
+        for (int x = 0; x < 1280; x += 8) {
+            const int peak = static_cast<int>(std::sin((x + offset) * 0.009f + layer) * 20);
+            SDL_Rect hillside = { x, baseY + peak, 9, 720 - baseY - peak };
+            SDL_RenderFillRect(renderer, &hillside);
+        }
+    }
+}
+
+static void DrawReporterBox(SDL_Renderer* renderer, NintendoMiiPresenter& presenter,
+                            TTF_Font* font, const std::string& name,
+                            float time, int weatherCode) {
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 4, 23, 52, 100);
+    SDL_Rect shadow = { 921, 458, 330, 245 };
+    SDL_RenderFillRect(renderer, &shadow);
+    SDL_SetRenderDrawColor(renderer, 225, 245, 255, 225);
+    SDL_Rect frame = { 912, 448, 330, 245 };
+    SDL_RenderFillRect(renderer, &frame);
+    SDL_SetRenderDrawColor(renderer, 17, 61, 104, 235);
+    SDL_Rect interior = { 918, 454, 318, 233 };
+    SDL_RenderFillRect(renderer, &interior);
+    SDL_SetRenderDrawColor(renderer, 129, 210, 255, 255);
+    SDL_Rect gloss = { 918, 454, 318, 4 };
+    SDL_RenderFillRect(renderer, &gloss);
+    DrawText(renderer, font, name, 1077, 462, {215, 241, 255, 255}, true);
+
+    const int bob = static_cast<int>(std::sin(time * 1.9f) * 3.0f);
+    const int tilt = static_cast<int>(std::sin(time * 0.8f) * 4.0f);
+    const int cx = 1076 + tilt;
+    const int headY = 535 + bob;
+
+    SDL_SetRenderDrawColor(renderer, 2, 21, 39, 125);
+    NintendoMiiPresenter::DrawFilledEllipse(renderer, cx, 669, 94, 13);
+
+    SDL_SetRenderDrawColor(renderer, presenter.shirtColor.r, presenter.shirtColor.g,
+                           presenter.shirtColor.b, 255);
+    NintendoMiiPresenter::DrawFilledEllipse(renderer, cx, 640 + bob, 75, 54);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 160);
+    SDL_RenderDrawLine(renderer, cx - 50, 622 + bob, cx + 50, 622 + bob);
+
+    SDL_SetRenderDrawColor(renderer, presenter.skinColor.r, presenter.skinColor.g,
+                           presenter.skinColor.b, 255);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx - 56, 613 + bob, 15);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx + 56, 613 + bob, 15);
+    SDL_SetRenderDrawColor(renderer, presenter.skinColor.r, presenter.skinColor.g,
+                           presenter.skinColor.b, 255);
+    NintendoMiiPresenter::DrawFilledEllipse(renderer, cx, headY, 47, 50);
+    SDL_SetRenderDrawColor(renderer, presenter.hairColor.r, presenter.hairColor.g,
+                           presenter.hairColor.b, 255);
+    NintendoMiiPresenter::DrawFilledEllipse(renderer, cx, headY - 39, 48, 18);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx - 29, headY - 37, 17);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx, headY - 45, 18);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, cx + 29, headY - 37, 17);
+
+    const bool blink = std::fmod(time, 4.2f) < 0.13f;
+    SDL_SetRenderDrawColor(renderer, presenter.eyeColor.r, presenter.eyeColor.g,
+                           presenter.eyeColor.b, 255);
+    if (blink) {
+        SDL_RenderDrawLine(renderer, cx - 19, headY - 3, cx - 9, headY - 3);
+        SDL_RenderDrawLine(renderer, cx + 9, headY - 3, cx + 19, headY - 3);
+    } else {
+        NintendoMiiPresenter::DrawFilledEllipse(renderer, cx - 14, headY - 4, 4, 7);
+        NintendoMiiPresenter::DrawFilledEllipse(renderer, cx + 14, headY - 4, 4, 7);
+    }
+    SDL_SetRenderDrawColor(renderer, 245, 185, 190, 255);
+    if (presenter.isTalking && presenter.mouthOpen) {
+        NintendoMiiPresenter::DrawFilledEllipse(renderer, cx, headY + 19, 7, 9);
+    } else if (weatherCode >= 51 && weatherCode <= 82 || weatherCode >= 95) {
+        SDL_RenderDrawLine(renderer, cx - 9, headY + 21, cx, headY + 17);
+        SDL_RenderDrawLine(renderer, cx, headY + 17, cx + 9, headY + 21);
+    } else {
+        SDL_RenderDrawLine(renderer, cx - 10, headY + 17, cx, headY + 22);
+        SDL_RenderDrawLine(renderer, cx, headY + 22, cx + 10, headY + 17);
+    }
+
+    SDL_SetRenderDrawColor(renderer, 17, 43, 73, 255);
+    SDL_Rect desk = { 934, 655, 285, 22 };
+    SDL_RenderFillRect(renderer, &desk);
+    SDL_SetRenderDrawColor(renderer, 146, 223, 255, 255);
+    SDL_RenderDrawLine(renderer, 934, 655, 1219, 655);
+}
+
+static void DrawForecastCards(SDL_Renderer* renderer, TTF_Font* dayFont,
+                              TTF_Font* tempFont, const LiveWeather& weather) {
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 4, 24, 55, 90);
+    SDL_Rect shadow = { 32, 94, 1216, 347 };
+    SDL_RenderFillRect(renderer, &shadow);
+    SDL_SetRenderDrawColor(renderer, 231, 247, 255, 210);
+    SDL_Rect panel = { 28, 88, 1216, 347 };
+    SDL_RenderFillRect(renderer, &panel);
+    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 220);
+    SDL_Rect shine = { 28, 88, 1216, 5 };
+    SDL_RenderFillRect(renderer, &shine);
+    DrawText(renderer, dayFont, "7-DAY FORECAST", 48, 98, {24, 68, 112, 255});
+
+    const int left = 42;
+    const int gap = 8;
+    const int cardWidth = 164;
+    const int cardY = 133;
+    const int cardHeight = 274;
+    for (size_t i = 0; i < 7; ++i) {
+        const int x = left + static_cast<int>(i) * (cardWidth + gap);
+        SDL_SetRenderDrawColor(renderer, 4, 26, 55, 75);
+        SDL_Rect cardShadow = { x + 3, cardY + 5, cardWidth, cardHeight };
+        SDL_RenderFillRect(renderer, &cardShadow);
+        SDL_SetRenderDrawColor(renderer, 15, 66, 116, 235);
+        SDL_Rect card = { x, cardY, cardWidth, cardHeight };
+        SDL_RenderFillRect(renderer, &card);
+        SDL_SetRenderDrawColor(renderer, 79, 170, 222, 255);
+        SDL_Rect cardGloss = { x, cardY, cardWidth, 4 };
+        SDL_RenderFillRect(renderer, &cardGloss);
+        SDL_SetRenderDrawColor(renderer, 91, 156, 201, 150);
+        SDL_RenderDrawLine(renderer, x + 10, cardY + 43, x + cardWidth - 10, cardY + 43);
+
+        const std::string date = i < weather.dayCount ? weather.dailyDate[i] : "";
+        DrawText(renderer, dayFont, DayName(date, i), x + cardWidth / 2, cardY + 13,
+                 {255, 255, 255, 255}, true);
+        const int code = i < weather.dayCount ? weather.dailyCode[i] : weather.wmoCode;
+        if (weather.fetchSuccess) DrawWeatherIcon(renderer, code, x + cardWidth / 2, cardY + 98);
+        const int high = i < weather.dayCount
+            ? static_cast<int>(std::lround(weather.dailyHighF[i]))
+            : static_cast<int>(std::lround(weather.tempF));
+        const int low = i < weather.dayCount
+            ? static_cast<int>(std::lround(weather.dailyLowF[i])) : high;
+        char temperatures[32];
+        if (weather.fetchSuccess) {
+            std::snprintf(temperatures, sizeof(temperatures), "%d° / %d°", high, low);
+        } else {
+            std::snprintf(temperatures, sizeof(temperatures), "-- / --");
+        }
+        DrawText(renderer, tempFont, temperatures, x + cardWidth / 2, cardY + 166,
+                 {255, 255, 255, 255}, true);
+        DrawText(renderer, dayFont, weather.fetchSuccess ? ShortWeatherLabel(code) : "NO DATA",
+                 x + cardWidth / 2, cardY + 224,
+                 {195, 224, 247, 255}, true);
+    }
+}
+
+static void DrawButtonBadge(SDL_Renderer* renderer, TTF_Font* font, const char* label,
+                            const char* action, int x, int y) {
+    SDL_SetRenderDrawColor(renderer, 7, 29, 61, 200);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, x, y, 15);
+    SDL_SetRenderDrawColor(renderer, 90, 197, 255, 255);
+    NintendoMiiPresenter::DrawFilledCircle(renderer, x, y, 12);
+    DrawText(renderer, font, label, x, y - 8, {255, 255, 255, 255}, true);
+    DrawText(renderer, font, action, x + 24, y - 8, {239, 250, 255, 255});
+}
+
 int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
@@ -620,7 +1080,8 @@ int main(int argc, char** argv) {
 
     NintendoMiiPresenter presenter;
     presenter.SetMiiAppearance(miiCore);
-    MiiGibberishSpeaker speaker;
+    MiiVoice voice;
+    const bool voiceReady = voice.Initialize();
     LiveWeather currentWx;
     std::string currentScript;
     bool isCanada = countryId == 18;
@@ -634,11 +1095,18 @@ int main(int argc, char** argv) {
     int postalKeySelection = 0;
     bool miiSelectorOpen = false;
     int miiSelectorSelection = static_cast<int>(selectedProfileIndex);
+    LoadingContext loadingContext = { renderer, fontSmall, SDL_GetPerformanceCounter() };
+    float animationTime = 0.0f;
+    float forecastFade = 0.0f;
 
     auto TriggerForecastUpdate = [&]() {
+        if (voiceReady) voice.Stop();
+        forecastFade = 0.0f;
         const WeatherLocation& loc = postalLocationActive
             ? postalLocation : locations[currentLocIdx];
-        currentWx = FetchLiveWeather(loc, HasNetworkAddress());
+        loadingContext.startCounter = SDL_GetPerformanceCounter();
+        RenderLoadingFrame(&loadingContext, 0.0f);
+        currentWx = FetchLiveWeather(loc, HasNetworkAddress(), &loadingContext);
 
         char script[256];
         if (!currentWx.networkConnected) {
@@ -657,7 +1125,10 @@ int main(int argc, char** argv) {
         }
 
         currentScript = script;
-        speaker.StartSpeaking(currentScript, miiHeight, miiBuild, miiIsFemale);
+        if (voiceReady) {
+            voice.Update(currentScript, VoiceMoodFromWmo(currentWx.wmoCode), 0.0f,
+                         miiIsFemale);
+        }
     };
 
     auto ApplySelectedProfile = [&](size_t profileIndex) {
@@ -695,7 +1166,7 @@ int main(int argc, char** argv) {
             settingsMessage = "Saved location could not be loaded; using the profile region.";
         }
 
-        speaker.Stop();
+        voice.Stop();
         TriggerForecastUpdate();
     };
 
@@ -798,9 +1269,13 @@ int main(int argc, char** argv) {
             }
         }
 
-        speaker.Update();
-        presenter.isTalking = speaker.IsSpeaking();
-        presenter.mouthOpen = speaker.IsMouthOpen();
+        animationTime += dt;
+        if (voiceReady) {
+            voice.Update(currentScript, VoiceMoodFromWmo(currentWx.wmoCode), dt,
+                         miiIsFemale);
+        }
+        presenter.isTalking = voiceReady && voice.IsTalking();
+        presenter.mouthOpen = presenter.isTalking;
         presenter.Update(dt);
 
         // Duck background music volume gently while Mii is talking
@@ -809,41 +1284,58 @@ int main(int argc, char** argv) {
         }
 
         // Render Scene + Forecast Channel UI Overlays
-        SDL_SetRenderDrawColor(renderer, 10, 32, 85, 255);
-        SDL_RenderClear(renderer);
-        presenter.RenderScene(renderer, 1280, 720);
+        DrawForecastBackground(renderer, animationTime, currentWx.wmoCode);
+        DrawForecastCards(renderer, fontSmall, fontMedium, currentWx);
+        DrawReporterBox(renderer, presenter, fontSmall, miiName,
+                        animationTime, currentWx.wmoCode);
 
         // Top Translucent Header Bar
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-        SDL_SetRenderDrawColor(renderer, 8, 20, 52, 180);
-        SDL_Rect topBar = { 0, 0, 1280, 88 };
+        SDL_SetRenderDrawColor(renderer, 8, 36, 73, 210);
+        SDL_Rect topBar = { 28, 28, 1216, 58 };
         SDL_RenderFillRect(renderer, &topBar);
 
         const WeatherLocation& loc = postalLocationActive
             ? postalLocation : locations[currentLocIdx];
-        DrawText(renderer, fontLarge, loc.name, 36, 16, {255, 255, 255, 255});
+        DrawText(renderer, fontLarge, loc.name, 48, 35, {255, 255, 255, 255});
 
         char statusLine[128];
         if (!currentWx.networkConnected) {
             std::snprintf(statusLine, sizeof(statusLine), "%s", currentWx.statusText.c_str());
-            DrawText(renderer, fontMedium, statusLine, 36, 54, {255, 110, 110, 255});
+            DrawText(renderer, fontSmall, statusLine, 1218, 48, {255, 165, 150, 255}, true);
         } else if (currentWx.fetchSuccess) {
             std::snprintf(statusLine, sizeof(statusLine), "%.0f F  |  %s  |  Reporter: %s",
                 currentWx.tempF, currentWx.description, miiName);
-            DrawText(renderer, fontMedium, statusLine, 36, 54, {165, 220, 255, 255});
+            DrawText(renderer, fontSmall, statusLine, 1218, 48, {165, 220, 255, 255}, true);
         } else {
-            DrawText(renderer, fontMedium, currentWx.statusText, 36, 54,
-                     {255, 215, 110, 255});
+            DrawText(renderer, fontSmall, currentWx.statusText, 1218, 48,
+                     {255, 215, 110, 255}, true);
         }
 
-        // Bottom Subtitle & Controls Bar
-        SDL_SetRenderDrawColor(renderer, 8, 20, 52, 200);
-        SDL_Rect bottomBar = { 40, 622, 1200, 78 };
-        SDL_RenderFillRect(renderer, &bottomBar);
+        SDL_SetRenderDrawColor(renderer, 7, 28, 59, 190);
+        SDL_Rect tickerBox = { 38, 465, 850, 156 };
+        SDL_RenderFillRect(renderer, &tickerBox);
 
-        DrawText(renderer, fontMedium, currentScript, 640, 632, {255, 255, 255, 255}, true);
-        DrawText(renderer, fontSmall, "[Left/Right] Location   [L/R] Skip 10   [A] Refresh   [X] Choose Mii   [Y] ZIP/postal",
-                 640, 670, {180, 205, 240, 255}, true);
+        SDL_SetRenderDrawColor(renderer, 106, 197, 245, 255);
+        SDL_RenderDrawLine(renderer, 38, 465, 888, 465);
+        DrawText(renderer, fontMedium, "LIVE WEATHER BRIEFING", 58, 480,
+                 {160, 224, 255, 255});
+        SDL_Rect tickerClip = { 54, 518, 810, 55 };
+        SDL_RenderSetClipRect(renderer, &tickerClip);
+        int tickerTextWidth = 0;
+        if (fontMedium) TTF_SizeUTF8(fontMedium, currentScript.c_str(), &tickerTextWidth, nullptr);
+        const int scrollRange = std::max(0, tickerTextWidth - 810);
+        const float scrollCycle = static_cast<float>(scrollRange + 260);
+        const int tickerOffset = std::min(scrollRange,
+            static_cast<int>(std::fmod(animationTime * 22.0f, scrollCycle)));
+        DrawText(renderer, fontMedium, currentScript, 58 - tickerOffset,
+                 527, {255, 255, 255, 255});
+        SDL_RenderSetClipRect(renderer, nullptr);
+        DrawButtonBadge(renderer, fontSmall, "A", "Refresh", 72, 593);
+        DrawButtonBadge(renderer, fontSmall, "X", "Mii", 278, 593);
+        DrawButtonBadge(renderer, fontSmall, "Y", "ZIP", 467, 593);
+        DrawText(renderer, fontSmall, "[L/R] Skip locations   [HOME] Exit", 650, 586,
+                 {192, 220, 242, 255});
 
         if (postalSearchOpen) {
             SDL_SetRenderDrawColor(renderer, 4, 12, 30, 235);
@@ -911,10 +1403,21 @@ int main(int argc, char** argv) {
                      {255, 215, 110, 255}, true);
         }
 
+        if (forecastFade < 0.45f) {
+            forecastFade = std::min(0.45f, forecastFade + dt);
+            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+            const Uint8 alpha = static_cast<Uint8>(
+                255.0f * (1.0f - forecastFade / 0.45f));
+            SDL_SetRenderDrawColor(renderer, 245, 251, 255, alpha);
+            SDL_Rect fade = { 0, 0, 1280, 720 };
+            SDL_RenderFillRect(renderer, &fade);
+        }
+
         SDL_RenderPresent(renderer);
     }
 
-    speaker.Stop();
+    voice.Stop();
+    voice.Shutdown();
     if (bgm) {
         Mix_HaltMusic();
         Mix_FreeMusic(bgm);

@@ -26,6 +26,7 @@ endif()
 
 add_executable(MiiWeather
     src/main.cpp
+    src/MiiVoice.cpp
 )
 
 target_include_directories(MiiWeather PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")
