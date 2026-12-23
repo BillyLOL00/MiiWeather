@@ -3,6 +3,7 @@
 #include <padscore/kpad.h>
 #include <padscore/wpad.h>
 #include <nn/swkbd.h>
+#include <nn/erreula.h>
 #include <coreinit/filesystem.h>
 #include <whb/proc.h>
 #include <SDL2/SDL.h>
@@ -22,7 +23,7 @@ struct UnifiedInput {
 
 inline void InitAllWiiUControllers() {
     KPADInit();
-    WPADEnableURCC(1); // Enables Wii U Pro Controller
+    WPADEnableURCC(1);
 }
 
 inline void ShutdownAllWiiUControllers() {
@@ -157,4 +158,71 @@ inline std::string ShowNativeWiiUKeyboard(SDL_Renderer* renderer, const char16_t
     FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
     std::free(fsClient);
     return resultUtf8;
+}
+
+inline void ShowNativeWiiUError(SDL_Renderer* renderer, const char16_t* errorTitle, const char16_t* errorMessage) {
+    FSInit();
+    FSClient* fsClient = static_cast<FSClient*>(std::malloc(sizeof(FSClient)));
+    if (!fsClient) return;
+    std::memset(fsClient, 0, sizeof(FSClient));
+    FSAddClient(fsClient, FS_ERROR_FLAG_NONE);
+
+    uint32_t workMemSize = nn::erreula::GetWorkMemorySize();
+    void* workMem = memalign(0x40, workMemSize);
+    if (!workMem) {
+        FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
+        std::free(fsClient);
+        return;
+    }
+
+    nn::erreula::CreateArg createArg{};
+    createArg.region = nn::erreula::RegionType::USA;
+    createArg.language = nn::erreula::LangType::English;
+    createArg.workMemory = workMem;
+    createArg.fsClient = fsClient;
+
+    if (!nn::erreula::Create(createArg)) {
+        std::free(workMem);
+        FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
+        std::free(fsClient);
+        return;
+    }
+
+    nn::erreula::AppearArg appearArg{};
+    appearArg.errorArg.errorType = nn::erreula::ErrorType::Message;
+    appearArg.errorArg.renderTarget = nn::erreula::RenderTarget::Both;
+    appearArg.errorArg.controllerType = nn::erreula::ControllerType::All;
+    appearArg.errorArg.errorTitle = errorTitle;
+    appearArg.errorArg.errorMessage = errorMessage;
+    appearArg.errorArg.button1Label = u"OK";
+    nn::erreula::AppearErrorViewer(appearArg);
+
+    while (WHBProcIsRunning()) {
+        VPADStatus vpad{};
+        KPADStatus kpad{};
+        PollAllControllers(&vpad, &kpad);
+
+        nn::erreula::ControllerInfo info{};
+        info.vpad = &vpad;
+        info.kpad[0] = &kpad;
+        nn::erreula::Calc(info);
+
+        if (nn::erreula::IsDecideSelectButtonError(nullptr) ||
+            nn::erreula::IsDecideSelectLeftButtonError(nullptr) ||
+            nn::erreula::IsDecideSelectRightButtonError(nullptr)) {
+            nn::erreula::DisappearErrorViewer();
+            break;
+        }
+
+        SDL_SetRenderDrawColor(renderer, 12, 28, 68, 255);
+        SDL_RenderClear(renderer);
+        nn::erreula::DrawTV();
+        nn::erreula::DrawDRC();
+        SDL_RenderPresent(renderer);
+    }
+
+    nn::erreula::Destroy();
+    std::free(workMem);
+    FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
+    std::free(fsClient);
 }
