@@ -8,6 +8,7 @@
 #include <SDL2/SDL.h>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <string>
 
 struct UnifiedInput {
@@ -58,21 +59,21 @@ inline UnifiedInput PollAllControllers(VPADStatus* outVpad = nullptr, KPADStatus
 
             if (kpad.extensionType == WPAD_EXT_PRO_CONTROLLER) {
                 uint32_t trig = kpad.pro.trigger;
-                if (trig & WPAD_PRO_BUTTON_LEFT)  in.left = true;
-                if (trig & WPAD_PRO_BUTTON_RIGHT) in.right = true;
-                if (trig & WPAD_PRO_BUTTON_A)     in.btnA = true;
-                if (trig & WPAD_PRO_BUTTON_Y)     in.btnY = true;
-                if (trig & WPAD_PRO_BUTTON_L)     in.btnL = true;
-                if (trig & WPAD_PRO_BUTTON_R)     in.btnR = true;
+                if (trig & WPAD_PRO_BUTTON_LEFT)   in.left = true;
+                if (trig & WPAD_PRO_BUTTON_RIGHT)  in.right = true;
+                if (trig & WPAD_PRO_BUTTON_A)      in.btnA = true;
+                if (trig & WPAD_PRO_BUTTON_Y)      in.btnY = true;
+                if (trig & WPAD_PRO_TRIGGER_L)     in.btnL = true;
+                if (trig & WPAD_PRO_TRIGGER_R)     in.btnR = true;
             }
             else if (kpad.extensionType == WPAD_EXT_CLASSIC) {
                 uint32_t trig = kpad.classic.trigger;
-                if (trig & WPAD_CLASSIC_BUTTON_LEFT)  in.left = true;
-                if (trig & WPAD_CLASSIC_BUTTON_RIGHT) in.right = true;
-                if (trig & WPAD_CLASSIC_BUTTON_A)     in.btnA = true;
-                if (trig & WPAD_CLASSIC_BUTTON_Y)     in.btnY = true;
-                if (trig & WPAD_CLASSIC_BUTTON_L)     in.btnL = true;
-                if (trig & WPAD_CLASSIC_BUTTON_R)     in.btnR = true;
+                if (trig & WPAD_CLASSIC_BUTTON_LEFT)   in.left = true;
+                if (trig & WPAD_CLASSIC_BUTTON_RIGHT)  in.right = true;
+                if (trig & WPAD_CLASSIC_BUTTON_A)      in.btnA = true;
+                if (trig & WPAD_CLASSIC_BUTTON_Y)      in.btnY = true;
+                if (trig & WPAD_CLASSIC_TRIGGER_L)     in.btnL = true;
+                if (trig & WPAD_CLASSIC_TRIGGER_R)     in.btnR = true;
             }
         }
     }
@@ -88,7 +89,7 @@ inline std::string ShowNativeWiiUKeyboard(SDL_Renderer* renderer, const char16_t
     FSAddClient(fsClient, FS_ERROR_FLAG_NONE);
 
     uint32_t workMemSize = nn::swkbd::GetWorkMemorySize(0);
-    void* workMem = std::aligned_alloc(0x40, workMemSize);
+    void* workMem = memalign(0x40, workMemSize);
     if (!workMem) {
         FSDelClient(fsClient, FS_ERROR_FLAG_NONE);
         std::free(fsClient);
@@ -109,7 +110,6 @@ inline std::string ShowNativeWiiUKeyboard(SDL_Renderer* renderer, const char16_t
 
     nn::swkbd::AppearArg appearArg{};
     appearArg.keyboardArg.configArg.languageType = nn::swkbd::LanguageType::English;
-    appearArg.keyboardArg.configArg.controllerType = nn::swkbd::ControllerType::All;
     appearArg.inputFormArg.hintText = hintText;
     appearArg.inputFormArg.maxTextLength = 32;
     nn::swkbd::AppearInputForm(appearArg);
