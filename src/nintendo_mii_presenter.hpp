@@ -1,6 +1,5 @@
 #pragma once
 #include <SDL2/SDL.h>
-#include <nn/ffl.h>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -11,6 +10,15 @@ enum class WeatherType {
     Rainy,
     Stormy,
     Snowy
+};
+
+enum class MiiExpression {
+    Neutral,
+    Smile,
+    Sorrow,
+    Surprise,
+    Blink,
+    OpenMouth
 };
 
 inline WeatherType WeatherTypeFromWMO(int wmoCode) {
@@ -45,17 +53,17 @@ struct NintendoMiiPresenter {
         popTimer = 0.0f;
     }
 
-    FFLExpression GetMiiExpression() const {
+    MiiExpression GetMiiExpression() const {
         if (isTalking && mouthOpen) {
-            return (weather == WeatherType::Stormy) ? FFL_EXPRESSION_SURPRISE : FFL_EXPRESSION_OPEN_MOUTH;
+            return (weather == WeatherType::Stormy) ? MiiExpression::Surprise : MiiExpression::OpenMouth;
         }
         switch (weather) {
-            case WeatherType::Sunny:        return FFL_EXPRESSION_SMILE;
-            case WeatherType::PartlyCloudy: return FFL_EXPRESSION_NORMAL;
-            case WeatherType::Rainy:        return FFL_EXPRESSION_SORROW;
-            case WeatherType::Stormy:       return FFL_EXPRESSION_SURPRISE;
-            case WeatherType::Snowy:        return FFL_EXPRESSION_BLINK;
-            default:                        return FFL_EXPRESSION_NORMAL;
+            case WeatherType::Sunny:        return MiiExpression::Smile;
+            case WeatherType::PartlyCloudy: return MiiExpression::Neutral;
+            case WeatherType::Rainy:        return MiiExpression::Sorrow;
+            case WeatherType::Stormy:       return MiiExpression::Surprise;
+            case WeatherType::Snowy:        return MiiExpression::Blink;
+            default:                        return MiiExpression::Neutral;
         }
     }
 
@@ -115,26 +123,26 @@ struct NintendoMiiPresenter {
         DrawFilledCircle(renderer, headX, headY, 54);
 
         SDL_SetRenderDrawColor(renderer, 30, 30, 35, 255);
-        FFLExpression expr = GetMiiExpression();
-        if (expr == FFL_EXPRESSION_BLINK) {
+        MiiExpression expr = GetMiiExpression();
+        if (expr == MiiExpression::Blink) {
             SDL_Rect leftEye  = { headX - 28, headY - 6, 16, 4 };
             SDL_Rect rightEye = { headX + 12, headY - 6, 16, 4 };
             SDL_RenderFillRect(renderer, &leftEye);
             SDL_RenderFillRect(renderer, &rightEye);
         } else {
-            int eyeR = (expr == FFL_EXPRESSION_SURPRISE) ? 7 : 5;
+            int eyeR = (expr == MiiExpression::Surprise) ? 7 : 5;
             DrawFilledCircle(renderer, headX - 20, headY - 6, eyeR);
             DrawFilledCircle(renderer, headX + 20, headY - 6, eyeR);
         }
 
-        if (expr == FFL_EXPRESSION_OPEN_MOUTH || expr == FFL_EXPRESSION_SURPRISE) {
+        if (expr == MiiExpression::OpenMouth || expr == MiiExpression::Surprise) {
             SDL_SetRenderDrawColor(renderer, 185, 55, 65, 255);
             DrawFilledCircle(renderer, headX, headY + 20, 11);
-        } else if (expr == FFL_EXPRESSION_SMILE) {
+        } else if (expr == MiiExpression::Smile) {
             SDL_SetRenderDrawColor(renderer, 45, 35, 35, 255);
             SDL_Rect smile = { headX - 16, headY + 18, 32, 6 };
             SDL_RenderFillRect(renderer, &smile);
-        } else if (expr == FFL_EXPRESSION_SORROW) {
+        } else if (expr == MiiExpression::Sorrow) {
             SDL_SetRenderDrawColor(renderer, 45, 35, 35, 255);
             SDL_Rect frown = { headX - 14, headY + 22, 28, 5 };
             SDL_RenderFillRect(renderer, &frown);

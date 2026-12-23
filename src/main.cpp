@@ -2,8 +2,7 @@
 #include <whb/log.h>
 #include <whb/sdcard.h>
 #include <nn/act.h>
-#include <nn/ac.h>
-#include <nn/ffl.h>
+#include <nn/ffl/miidata.h>
 #include <vpad/input.h>
 #include <coreinit/memory.h>
 #include <coreinit/thread.h>
@@ -37,6 +36,41 @@ static size_t WriteStringCallback(void* contents, size_t size, size_t nmemb, voi
     return total;
 }
 
+static std::string MiiNameToUtf8(const int16_t* name, size_t length) {
+    std::string result;
+    for (size_t i = 0; i < length && name[i] != 0; ++i) {
+        uint32_t codePoint = static_cast<uint16_t>(name[i]);
+        if (codePoint >= 0xD800 && codePoint <= 0xDBFF && i + 1 < length) {
+            uint32_t low = static_cast<uint16_t>(name[i + 1]);
+            if (low >= 0xDC00 && low <= 0xDFFF) {
+                codePoint = 0x10000 + ((codePoint - 0xD800) << 10) + (low - 0xDC00);
+                ++i;
+            } else {
+                codePoint = 0xFFFD;
+            }
+        } else if (codePoint >= 0xDC00 && codePoint <= 0xDFFF) {
+            codePoint = 0xFFFD;
+        }
+
+        if (codePoint <= 0x7F) {
+            result.push_back(static_cast<char>(codePoint));
+        } else if (codePoint <= 0x7FF) {
+            result.push_back(static_cast<char>(0xC0 | (codePoint >> 6)));
+            result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+        } else if (codePoint <= 0xFFFF) {
+            result.push_back(static_cast<char>(0xE0 | (codePoint >> 12)));
+            result.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+        } else {
+            result.push_back(static_cast<char>(0xF0 | (codePoint >> 18)));
+            result.push_back(static_cast<char>(0x80 | ((codePoint >> 12) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | ((codePoint >> 6) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | (codePoint & 0x3F)));
+        }
+    }
+    return result;
+}
+
 static const char* DescribeWMOCode(int code) {
     if (code == 0) return "clear and sunny";
     if (code == 1 || code == 2) return "partly cloudy";
@@ -49,13 +83,8 @@ static const char* DescribeWMOCode(int code) {
     return "mild";
 }
 
-// Verifies both Wii U Wi-Fi link status (nn::ac) and live internet reachability
+// Checks whether the Wii U can reach the internet.
 bool HasActiveInternetConnection() {
-    nn::ac::Status status = nn::ac::STATUS_OK;
-    if (nn::ac::GetConnectStatus(&status).IsFailure() || status != nn::ac::STATUS_OK) {
-        return false;
-    }
-
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
@@ -84,7 +113,7 @@ LiveWeather FetchLiveWeather(const WeatherLocation& loc) {
 
     char url[256];
     std::snprintf(url, sizeof(url),
-        "https://open-meteo.com"
+        "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
         "&current=temperature_2m,weather_code&temperature_unit=fahrenheit",
         loc.lat, loc.lon);
 
@@ -136,15 +165,19 @@ void DrawText(SDL_Renderer* renderer, TTF_Font* font, const std::string& text,
 int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
-    nn::ac::Initialize();
     nn::act::Initialize();
-    FFLInitRes fflRes = FFLInit();
     curl_global_init(CURL_GLOBAL_DEFAULT);
 
     // Read active Mii attributes & NNID/PNID Country/State preference
     nn::act::SlotNo slot = nn::act::GetSlotNo();
-    char miiName[11] = "Mii";
-    nn::act::GetMiiNameEx(miiName, slot);
+    int16_t miiNameUtf16[nn::act::MiiNameSize] = {};
+    std::string miiName = "Mii";
+    if (nn::act::GetMiiNameEx(miiNameUtf16, slot).IsSuccess()) {
+        std::string activeMiiName = MiiNameToUtf8(miiNameUtf16, nn::act::MiiNameSize);
+        if (!activeMiiName.empty()) {
+            miiName = activeMiiName;
+        }
+    }
 
     FFLStoreData storeData;
     uint8_t miiHeight = 64;
@@ -158,10 +191,10 @@ int main(int argc, char** argv) {
         favColor  = (raw[0x18] >> 1) & 0x0F;
     }
 
-    uint32_t addrId = 0;
+    nn::act::SimpleAddressId addrId = 0;
     uint16_t countryId = 49; // Default: United States
     uint16_t stateId   = 48; // Default: Texas
-    if (nn::act::GetSimpleAddressId(&addrId).IsSuccess() && addrId != 0) {
+    if (nn::act::GetSimpleAddressId(&addrId, slot).IsSuccess() && addrId != 0) {
         countryId = (addrId >> 16) & 0xFFFF;
         stateId   = addrId & 0xFFFF;
     }
@@ -331,9 +364,7 @@ int main(int argc, char** argv) {
     SDL_DestroyWindow(window);
     SDL_Quit();
     curl_global_cleanup();
-    if (fflRes == FFL_INIT_RES_OK) FFLExit();
     nn::act::Finalize();
-    nn::ac::Finalize();
     WHBUnmountSdCard();
     WHBProcShutdown();
     return 0;
