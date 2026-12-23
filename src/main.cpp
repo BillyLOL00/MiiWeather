@@ -215,11 +215,16 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
 }
 
 static bool SearchLocationByQuery(const std::string& query, std::string& outName, double& outLat, double& outLon) {
-    if (query.empty()) return false;
+    size_t first = query.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return false;
+    size_t last = query.find_last_not_of(" \t\r\n");
+    std::string cleanQuery = query.substr(first, last - first + 1);
+    if (cleanQuery.size() < 2) return false;
+
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
-    char* escaped = curl_easy_escape(curl, query.c_str(), static_cast<int>(query.size()));
+    char* escaped = curl_easy_escape(curl, cleanQuery.c_str(), static_cast<int>(cleanQuery.size()));
     std::string geoHost = std::string("geocoding-api.") + "open-meteo.com";
     std::string fullUrl = "https://" + geoHost + "/v1/search?name="
                         + (escaped ? escaped : "") + "&count=1&language=en&format=json";
@@ -237,14 +242,14 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
 
     bool ok = false;
     if (curl_easy_perform(curl) == CURLE_OK && !response.empty()) {
-        size_t resPos = response.find("\"results\"");
+        size_t resPos = response.find("\"results\":[{");
         if (resPos != std::string::npos) {
             size_t nPos = response.find("\"name\":\"", resPos);
             size_t latPos = response.find("\"latitude\":", resPos);
             size_t lonPos = response.find("\"longitude\":", resPos);
             if (nPos != std::string::npos && latPos != std::string::npos && lonPos != std::string::npos) {
                 size_t nEnd = response.find('"', nPos + 8);
-                std::string city = (nEnd != std::string::npos) ? response.substr(nPos + 8, nEnd - (nPos + 8)) : query;
+                std::string city = (nEnd != std::string::npos) ? response.substr(nPos + 8, nEnd - (nPos + 8)) : cleanQuery;
                 std::string admin;
                 size_t aPos = response.find("\"admin1\":\"", resPos);
                 if (aPos != std::string::npos) {
@@ -380,9 +385,9 @@ int main(int argc, char** argv) {
         double activeLon = useCustomLoc ? customLon : locations[currentLocIdx].lon;
 
         if (showLoader) {
-            // Randomized 1.00 to 10.00 second official loading screen
+            // Randomized 1.00 to 10.00 second official Wii U OS welcome screen
             float randomLoadSecs = 1.0f + static_cast<float>(std::rand() % 901) / 100.0f;
-            RunLoadingFrames("Connecting to Weather Forecast...", randomLoadSecs);
+            RunLoadingFrames("Welcome, " + loggedInUserName, randomLoadSecs);
         }
 
         currentWx = FetchLiveWeather(activeLat, activeLon);
@@ -460,6 +465,8 @@ int main(int argc, char** argv) {
                     customLat = fLat;
                     customLon = fLon;
                     TriggerForecastUpdate(false);
+                } else {
+                    ShowNativeWiiUError(renderer, u"MiiWeather", u"Sorry, No Such ZIP Or Place Exists!");
                 }
             }
         }
@@ -566,7 +573,7 @@ int main(int argc, char** argv) {
         NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
             "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
 
-        // 5. Bottom-Right Mii Weatherman Box + 3D Porcelain Coffee Mug with Rising Steam
+        // 5. Bottom-Right Mii Weatherman Box + Tempered Glass TODAY Desk + Steaming Mug
         SDL_Rect reporterBox = { 1004, 460, 244, 230 };
         presenter.RenderReporterBox(renderer, fontSmall, reporterBox, mainAnchor);
 
