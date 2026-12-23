@@ -103,7 +103,8 @@ static std::vector<std::string> ParseStringArray(const std::string& json, const 
         if (q2 == std::string::npos || q2 >= bEnd) break;
         out.push_back(json.substr(q1 + 1, q2 - q1 - 1));
         pos = q2 + 1;
-    return out;
+    } 
+        return out;
 }
 
 bool HasActiveInternetConnection() {
