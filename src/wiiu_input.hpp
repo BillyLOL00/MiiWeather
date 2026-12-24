@@ -69,18 +69,11 @@ inline void UpdateControllerRumble(float dt) {
 
 inline UnifiedInput PollAllControllers() {
     UnifiedInput in{};
-
-    // 1. Native SDL2 Wii U Calibrated Touchscreen Events (exact 1280x720 mapping!)
+    // Drain SDL events cleanly without stealing VPAD touch samples
     SDL_Event ev;
-    while (SDL_PollEvent(&ev)) {
-        if (ev.type == SDL_FINGERDOWN) {
-            in.hasTouch = true;
-            in.touchX = std::max(0, std::min(1279, static_cast<int>(ev.tfinger.x * 1280.0f)));
-            in.touchY = std::max(0, std::min(719,  static_cast<int>(ev.tfinger.y * 720.0f)));
-        }
-    }
+    while (SDL_PollEvent(&ev)) {}
 
-    // 2. Wii U GamePad Buttons
+    // Wii U GamePad Buttons + Exact Calibrated Touchscreen (854x480 bottom-up -> 1280x720 top-down)
     VPADStatus vpad{};
     VPADReadError vErr = VPAD_READ_NO_SAMPLES;
     if (VPADRead(VPAD_CHAN_0, &vpad, 1, &vErr) > 0 && vErr == VPAD_READ_SUCCESS) {
@@ -95,12 +88,23 @@ inline UnifiedInput PollAllControllers() {
         if (vpad.trigger & VPAD_BUTTON_L)     in.btnL = true;
         if (vpad.trigger & VPAD_BUTTON_R)     in.btnR = true;
         if (vpad.trigger & VPAD_BUTTON_PLUS)  in.btnPlus = true;
+
+        VPADTouchData tp{};
+        VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
+        static bool wasTouched = false;
+        if (tp.touched && tp.validity == VPAD_VALID) {
+            if (!wasTouched) {
+                int flippedY = 480 - static_cast<int>(tp.y);
+                in.hasTouch = true;
+                in.touchX = std::max(0, std::min(1279, (static_cast<int>(tp.x) * 1280) / 854));
+                in.touchY = std::max(0, std::min(719,  (flippedY * 720) / 480));
+            }
+            wasTouched = true;
+        } else {
+            wasTouched = false;
+        }
     }
 
-    // 3. Wii Remotes, Pro Controllers & Classic Controllers
-    KPADStatus kpad{};
-    KPADError kErr = KPAD_ERROR_NO_SAMPLES;
-    for (int chan = 0; chan < 4; chan++) {
         if (KPADReadEx(static_cast<KPADChan>(chan), &kpad, 1, &kErr) > 0 && kErr == KPAD_ERROR_OK) {
             if (kpad.trigger & WPAD_BUTTON_UP)    in.up = true;
             if (kpad.trigger & WPAD_BUTTON_DOWN)  in.down = true;
