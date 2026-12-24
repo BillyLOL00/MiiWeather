@@ -89,17 +89,20 @@ inline UnifiedInput PollAllControllers() {
         VPADTouchData tp{};
         VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
         static bool wasTouched = false;
+            // Accurate GamePad Touchscreen (854x480 calibrated) -> 1280x720 SDL2 Canvas
+        VPADTouchData tp{};
+        VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
+        static bool wasTouched = false;
         if (tp.touched && tp.validity == VPAD_VALID) {
             if (!wasTouched) {
                 in.hasTouch = true;
-                in.touchX = std::max(0, std::min(1279, static_cast<int>(tp.x)));
-                in.touchY = std::max(0, std::min(719, 720 - static_cast<int>(tp.y)));
+                in.touchX = std::max(0, std::min(1279, (static_cast<int>(tp.x) * 1280) / 854));
+                in.touchY = std::max(0, std::min(719,  (static_cast<int>(tp.y) * 720) / 480));
             }
             wasTouched = true;
         } else {
             wasTouched = false;
         }
-    }
 
     KPADStatus kpad{};
     KPADError kErr = KPAD_ERROR_NO_SAMPLES;
@@ -125,7 +128,7 @@ inline UnifiedInput PollAllControllers() {
                 if (trig & WPAD_PRO_BUTTON_A)      in.btnA = true;
                 if (trig & WPAD_PRO_BUTTON_B)      in.btnB = true;
                 if (trig & WPAD_PRO_BUTTON_X)      in.btnX = true;
-                if (trig & WPAD_PRO_BUTTON_Y)      in.btnY = true;
+                if (trig & WPAD_PRO_BUTTON_tnY = true;
                 if (trig & WPAD_PRO_TRIGGER_L)     in.btnL = true;
                 if (trig & WPAD_PRO_TRIGGER_R)     in.btnR = true;
                 if (trig & WPAD_PRO_BUTTON_PLUS)   in.btnPlus = true;
