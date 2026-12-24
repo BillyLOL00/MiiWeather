@@ -87,22 +87,21 @@ inline UnifiedInput PollAllControllers() {
         if (vpad.trigger & VPAD_BUTTON_Y)     in.btnY = true;
         if (vpad.trigger & VPAD_BUTTON_L)     in.btnL = true;
         if (vpad.trigger & VPAD_BUTTON_R)     in.btnR = true;
-        if (vpad.trigger & VPAD_BUTTON_PLUS)  in.btnPlus = true;
-
+            // VPADGetTPCalibratedPoint outputs calibrated 1280x720 top-down coordinates directly
         VPADTouchData tp{};
         VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
         static bool wasTouched = false;
         if (tp.touched && tp.validity == VPAD_VALID) {
             if (!wasTouched) {
-                int flippedY = 480 - static_cast<int>(tp.y);
                 in.hasTouch = true;
-                in.touchX = std::max(0, std::min(1279, (static_cast<int>(tp.x) * 1280) / 854));
-                in.touchY = std::max(0, std::min(719,  (flippedY * 720) / 480));
+                in.touchX = std::max(0, std::min(1279, static_cast<int>(tp.x)));
+                in.touchY = std::max(0, std::min(719,  static_cast<int>(tp.y)));
             }
             wasTouched = true;
         } else {
             wasTouched = false;
         }
+
     }
     KPADStatus kpad{};
     KPADError kErr = KPAD_ERROR_NO_SAMPLES;
