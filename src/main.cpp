@@ -514,7 +514,7 @@ int main(int argc, char** argv) {
         if (!currentWx.isOnline) {
             NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, "OFFLINE", 1115, 42, { 255, 115, 115, 255 });
         } else if (currentWx.fetchSuccess) {
-            std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s"
+            std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s",
                 currentWx.tempF, currentWx.description.c_str());
             NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 920, 42, { 255, 255, 255, 255 });
         }
