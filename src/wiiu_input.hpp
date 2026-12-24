@@ -85,11 +85,6 @@ inline UnifiedInput PollAllControllers() {
         if (vpad.trigger & VPAD_BUTTON_R)     in.btnR = true;
         if (vpad.trigger & VPAD_BUTTON_PLUS)  in.btnPlus = true;
 
-        // Accurate GamePad Touchscreen -> 1280x720 SDL2 Coordinates (flips VPAD bottom-up Y!)
-        VPADTouchData tp{};
-        VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
-        static bool wasTouched = false;
-            // Accurate GamePad Touchscreen (854x480 calibrated) -> 1280x720 SDL2 Canvas
         VPADTouchData tp{};
         VPADGetTPCalibratedPoint(VPAD_CHAN_0, &tp, &vpad.tpNormal);
         static bool wasTouched = false;
@@ -103,6 +98,7 @@ inline UnifiedInput PollAllControllers() {
         } else {
             wasTouched = false;
         }
+    }
 
     KPADStatus kpad{};
     KPADError kErr = KPAD_ERROR_NO_SAMPLES;
@@ -128,7 +124,7 @@ inline UnifiedInput PollAllControllers() {
                 if (trig & WPAD_PRO_BUTTON_A)      in.btnA = true;
                 if (trig & WPAD_PRO_BUTTON_B)      in.btnB = true;
                 if (trig & WPAD_PRO_BUTTON_X)      in.btnX = true;
-                if (trig & WPAD_PRO_BUTTON_tnY = true;
+                if (trig & WPAD_PRO_BUTTON_Y)      in.btnY = true;
                 if (trig & WPAD_PRO_TRIGGER_L)     in.btnL = true;
                 if (trig & WPAD_PRO_TRIGGER_R)     in.btnR = true;
                 if (trig & WPAD_PRO_BUTTON_PLUS)   in.btnPlus = true;
@@ -152,7 +148,6 @@ inline UnifiedInput PollAllControllers() {
 
     return in;
 }
-// Sleek Built-In Liquid Glass QWERTY + Number Keyboard (Touchscreen + D-Pad + All Controllers!)
 inline std::string ShowSleekGlassKeyboard(SDL_Renderer* renderer, TTF_Font* fontLarge,
                                           TTF_Font* fontMed, TTF_Font* fontSmall,
                                           const std::string& promptTitle) {
@@ -230,7 +225,6 @@ inline std::string ShowSleekGlassKeyboard(SDL_Renderer* renderer, TTF_Font* font
             if (activateKey(selRow, selCol)) return text;
         }
 
-        // Smooth Sky Gradient Backdrop
         for (int y = 0; y < 720; y += 4) {
             float ratio = static_cast<float>(y) / 720.0f;
             SDL_SetRenderDrawColor(renderer,
@@ -241,13 +235,11 @@ inline std::string ShowSleekGlassKeyboard(SDL_Renderer* renderer, TTF_Font* font
             SDL_RenderFillRect(renderer, &band);
         }
 
-        // Main Frosted Glass Keyboard Frame
         drawRound({ 124, 54, 1032, 616 }, 26, { 10, 26, 62, 130 });
         drawRound({ 120, 48, 1032, 616 }, 26, { 26, 84, 175, 165 });
 
         drawText(fontMed, promptTitle, 640, 68, { 215, 242, 255, 255 }, true);
 
-        // Touch-clickable Cancel pill in top-right of keyboard frame
         SDL_Rect cancelRect = { 1010, 62, 118, 38 };
         drawRound(cancelRect, 14, { 155, 48, 62, 210 });
         drawText(fontSmall, "CANCEL", cancelRect.x + cancelRect.w / 2, cancelRect.y + 9, { 255, 255, 255, 255 }, true);
@@ -257,7 +249,6 @@ inline std::string ShowSleekGlassKeyboard(SDL_Renderer* renderer, TTF_Font* font
             return "";
         }
 
-        // Luminous Glass Text Input Box
         drawRound({ 180, 114, 912, 64 }, 18, { 12, 34, 78, 215 });
         std::string displayStr = text + ((std::fmod(cursorBlink, 1.0f) < 0.5f) ? "|" : "");
         if (text.empty()) {
@@ -266,7 +257,6 @@ inline std::string ShowSleekGlassKeyboard(SDL_Renderer* renderer, TTF_Font* font
             drawText(fontLarge, displayStr, 206, 128, { 255, 255, 255, 255 }, false);
         }
 
-        // 4 x 10 Rounded Glass Keys (Tap any key directly on GamePad touchscreen!)
         int keyW = 84, keyH = 82, gapX = 10, gapY = 12;
         int startX = 172, startY = 204;
         for (int r = 0; r < 4; r++) {
