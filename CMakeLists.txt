@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(CURL REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDL2_DEPS REQUIRED sdl2 SDL2_ttf SDL2_mixer SDL2_image)
 
 add_executable(MiiWeather
     src/main.cpp
@@ -12,26 +14,15 @@ add_executable(MiiWeather
 
 target_include_directories(MiiWeather PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${DEVKITPRO}/portlibs/wiiu/include
-    ${DEVKITPRO}/portlibs/ppc/include
+    ${SDL2_DEPS_INCLUDE_DIRS}
 )
 
 target_link_directories(MiiWeather PRIVATE
-    ${DEVKITPRO}/portlibs/wiiu/lib
-    ${DEVKITPRO}/portlibs/ppc/lib
+    ${SDL2_DEPS_LIBRARY_DIRS}
 )
 
 target_link_libraries(MiiWeather
-    SDL2_ttf
-    freetype
-    bz2
-    png
-    z
-    SDL2_mixer
-    mpg123
-    SDL2_image
-    jpeg
-    SDL2
+    ${SDL2_DEPS_LIBRARIES}
     CURL::libcurl
     mbedtls
     mbedx509
@@ -50,3 +41,4 @@ wut_create_wuhb(MiiWeather
     TVSPLASH "${CMAKE_CURRENT_SOURCE_DIR}/assets/BootTvTex.tga"
     DRCSPLASH "${CMAKE_CURRENT_SOURCE_DIR}/assets/bootDrcTex.tga"
 )
+
