@@ -38,7 +38,7 @@ target_link_libraries(MiiWeather
 wut_create_rpx(MiiWeather)
 
 wut_create_wuhb(MiiWeather
-    ROMFS "${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    CONTENT "${CMAKE_CURRENT_SOURCE_DIR}/assets"
     NAME "MiiWeather"
     SHORTNAME "MiiWeather"
     AUTHOR "PreMidgetU"
