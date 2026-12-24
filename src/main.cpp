@@ -317,6 +317,7 @@ int main(int argc, char** argv) {
     SDL_Window* window = SDL_CreateWindow("MiiWeather",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        SDL_RenderSetLogicalSize(renderer, 1280, 720);
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
 
     Mix_Music* bgm = Mix_LoadMUS("fs:/vol/content/audio/bgm.mp3");
