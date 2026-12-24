@@ -104,6 +104,9 @@ inline UnifiedInput PollAllControllers() {
             wasTouched = false;
         }
     }
+    KPADStatus kpad{};
+    KPADError kErr = KPAD_ERROR_NO_SAMPLES;
+    for (int chan = 0; chan < 4; chan++) {
 
         if (KPADReadEx(static_cast<KPADChan>(chan), &kpad, 1, &kErr) > 0 && kErr == KPAD_ERROR_OK) {
             if (kpad.trigger & WPAD_BUTTON_UP)    in.up = true;
