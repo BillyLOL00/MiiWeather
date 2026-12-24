@@ -141,11 +141,10 @@ struct NintendoMiiPresenter {
         if (isTalking) return MiiExpr::TalkHappy;
         if (isBlinking) return MiiExpr::Blink;
         switch (weather) {
-            case WeatherType::PartlyCloudy: return MiiExpr::Normal;
-            case WeatherType::Rainy:        return MiiExpr::Sorrow;
-            case WeatherType::Stormy:       return MiiExpr::Surprise;
-            case WeatherType::Snowy:        return MiiExpr::Sorrow;
-            default:                        return MiiExpr::Normal;
+            case WeatherType::Rainy:  return MiiExpr::Sorrow;
+            case WeatherType::Stormy: return MiiExpr::Surprise;
+            case WeatherType::Snowy:  return MiiExpr::Sorrow;
+            default:                  return MiiExpr::Normal;
         }
     }
 
@@ -280,11 +279,9 @@ struct NintendoMiiPresenter {
 
     void RenderLoadingScreen(SDL_Renderer* renderer, TTF_Font* fontMed, TTF_Font* fontSmall,
                              int screenW, int screenH, float animTime, const std::string& statusText) {
-        // Official Wii U System Off-White / Cool-Gray Studio Canvas
         SDL_SetRenderDrawColor(renderer, 243, 246, 250, 255);
         SDL_RenderClear(renderer);
 
-        // Subtle Wii U OS micro-dot grid texture
         SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(renderer, 198, 212, 228, 120);
         for (int gy = 16; gy < screenH; gy += 24) {
@@ -294,7 +291,6 @@ struct NintendoMiiPresenter {
             }
         }
 
-        // Thin Wii U cyan accent bar along bottom edge
         SDL_SetRenderDrawColor(renderer, 0, 154, 199, 255);
         SDL_Rect bottomAccent = { 0, screenH - 6, screenW, 6 };
         SDL_RenderFillRect(renderer, &bottomAccent);
@@ -302,7 +298,6 @@ struct NintendoMiiPresenter {
         int cx = screenW / 2;
         int cy = screenH / 2 - 38;
 
-        // Clean Minimalist MiiWeather Channel Crest (Sun + Cloud Emblem)
         SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
         DrawFilledCircle(renderer, cx, cy, 46);
         for (int a = 0; a < 360; a += 2) {
@@ -319,7 +314,6 @@ struct NintendoMiiPresenter {
         DrawFilledCircle(renderer, cx - 6, cy + 8, 10);
         DrawFilledCircle(renderer, cx + 16, cy + 8, 10);
 
-        // Official Wii U Thin Rotating Crescent Spinner
         int spinY = cy + 74;
         const int segs = 16;
         for (int i = 0; i < segs; i++) {
@@ -331,7 +325,6 @@ struct NintendoMiiPresenter {
             DrawFilledCircle(renderer, sx, sy, 2);
         }
 
-        // Clean Nintendo System Typography ("Welcome, [NNID NAME]" + "Please Wait!")
         DrawTextSimple(renderer, fontMed, statusText, cx, spinY + 28, { 44, 53, 64, 255 }, true);
         DrawTextSimple(renderer, fontSmall, "Please Wait!", cx, spinY + 62, { 110, 123, 139, 255 }, true);
     }
@@ -507,104 +500,35 @@ struct NintendoMiiPresenter {
             if (skyTex) {
                 SDL_SetRenderTarget(renderer, skyTex);
                 for (int y = 0; y < screenH; y += 4) {
-                            int mouthY = headY + 22;
-            static SDL_Texture* openMouthTex = nullptr;
-            if (!openMouthTex) {
-                const int MW = 48, MH = 36;
-                SDL_Surface* ms = SDL_CreateRGBSurfaceWithFormat(0, MW, MH, 32, SDL_PIXELFORMAT_RGBA8888);
-                if (ms) {
-                    Uint32* px = static_cast<Uint32*>(ms->pixels);
-                    float cxM = (MW - 1) * 0.5f;
-                    float cyM = (MH - 1) * 0.44f;
-                    for (int y = 0; y < MH; y++) {
-                        for (int x = 0; x < MW; x++) {
-                            float nx = (x - cxM) / 14.5f;
-                            float ny = (y - cyM) / 10.5f;
-                            // Classic rounded Nintendo Mii D-shaped open talking mouth
-                            float topClip = (ny < -0.25f) ? (-0.25f - ny) * 3.8f : 0.0f;
-                            float dist = std::sqrt(nx * nx + ny * ny) + topClip;
-
-                            if (dist > 1.08f) {
-                                px[y * MW + x] = SDL_MapRGBA(ms->format, 0, 0, 0, 0);
-                                continue;
-                            }
-
-                            // Soft anti-aliased lip border
-                            float aa = std::min(1.0f, (1.08f - dist) * 9.0f);
-                            if (dist > 0.88f) {
-                                px[y * MW + x] = SDL_MapRGBA(ms->format, 195, 138, 118, static_cast<Uint8>(aa * 220.0f));
-                                continue;
-                            }
-
-                            // Deep shaded oral cavity base
-                            float depth = std::max(0.0f, 1.0f - (nx * nx * 0.45f + ny * ny * 0.45f));
-                            float r = 78.0f + depth * 52.0f;
-                            float g = 22.0f + depth * 14.0f;
-                            float b = 32.0f + depth * 18.0f;
-
-                            // Upper Mii teeth row with soft 3D shading
-                            if (ny < 0.05f && std::abs(nx) < 0.72f) {
-                                float toothShade = 0.86f + 0.14f * (1.0f - nx * nx);
-                                r = 248.0f * toothShade;
-                                g = 246.0f * toothShade;
-                                b = 242.0f * toothShade;
-                            }
-
-                            // 3D-shaded rounded tongue at bottom of mouth
-                            float tx = nx / 0.62f;
-                            float ty = (ny - 0.52f) / 0.48f;
-                            float tDist = tx * tx + ty * ty;
-                            if (tDist < 1.0f && ny > 0.12f) {
-                                float tLit = 0.75f + 0.25f * (1.0f - tDist);
-                                float groove = 1.0f - std::exp(-(nx * nx) * 35.0f) * 0.12f;
-                                r = std::min(255.0f, 224.0f * tLit * groove);
-                                g = std::min(255.0f, 96.0f * tLit * groove);
-                                b = std::min(255.0f, 112.0f * tLit * groove);
-                            }
-
-                            px[y * MW + x] = SDL_MapRGBA(ms->format,
-                                static_cast<Uint8>(r), static_cast<Uint8>(g), static_cast<Uint8>(b),
-                                static_cast<Uint8>(aa * 255.0f));
-                        }
+                    float ratio = static_cast<float>(y) / screenH;
+                    Uint8 r, g, b;
+                    if (todState == 0) {
+                        r = static_cast<Uint8>(8 + ratio * 18);
+                        g = static_cast<Uint8>(16 + ratio * 36);
+                        b = static_cast<Uint8>(48 + ratio * 72);
+                    } else if (todState == 1) {
+                        r = static_cast<Uint8>(65 + ratio * 165);
+                        g = static_cast<Uint8>(120 + ratio * 65);
+                        b = static_cast<Uint8>(195 - ratio * 35);
+                    } else if (todState == 3) {
+                        r = static_cast<Uint8>(58 + ratio * 182);
+                        g = static_cast<Uint8>(52 + ratio * 78);
+                        b = static_cast<Uint8>(135 - ratio * 65);
+                    } else if (weather == WeatherType::Rainy || weather == WeatherType::Stormy) {
+                        r = static_cast<Uint8>(32 + ratio * 34);
+                        g = static_cast<Uint8>(58 + ratio * 48);
+                        b = static_cast<Uint8>(102 + ratio * 58);
+                    } else {
+                        r = static_cast<Uint8>(26 + ratio * 64);
+                        g = static_cast<Uint8>(122 + ratio * 78);
+                        b = static_cast<Uint8>(222 + ratio * 30);
                     }
-                    openMouthTex = SDL_CreateTextureFromSurface(renderer, ms);
-                    SDL_SetTextureBlendMode(openMouthTex, SDL_BLENDMODE_BLEND);
-                    SDL_FreeSurface(ms);
+                    SDL_SetRenderDrawColor(renderer, r, g, b, 255);
+                    SDL_Rect band = { 0, y, screenW, 4 };
+                    SDL_RenderFillRect(renderer, &band);
                 }
-            }
 
-            if ((expr == MiiExpr::TalkHappy && mouthOpen) || expr == MiiExpr::Surprise) {
-                if (openMouthTex) {
-                    int mw = (expr == MiiExpr::Surprise) ? 22 : 26;
-                    int mh = (expr == MiiExpr::Surprise) ? 20 : 19;
-                    SDL_Rect mDst = { headX - mw / 2, mouthY - mh / 2 + 1, mw, mh };
-                    SDL_RenderCopy(renderer, openMouthTex, nullptr, &mDst);
-                }
-            } else if (expr == MiiExpr::TalkHappy) {
-                // Half-open cheerful talking transition between syllables
-                if (openMouthTex) {
-                    SDL_Rect mDst = { headX - 11, mouthY - 5, 22, 11 };
-                    SDL_RenderCopy(renderer, openMouthTex, nullptr, &mDst);
-                }
-            } else if (expr == MiiExpr::Sorrow) {
-                SDL_SetRenderDrawColor(renderer, 45, 30, 30, 255);
-                for (int dx = -8; dx <= 8; dx++) {
-                    int dy = static_cast<int>(std::sin(dx * 0.45f) * 2.0f);
-                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy);
-                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy + 1);
-                }
-            } else {
-                // Smooth curved Mii smirk (always shown when idle, sunny, or blinking!)
-                SDL_SetRenderDrawColor(renderer, 35, 24, 24, 255);
-                for (int dx = -9; dx <= 10; dx++) {
-                    float norm = static_cast<float>(dx + 2) / 12.0f;
-                    int dy = (dx > -2) ? -static_cast<int>(norm * norm * 4.5f) : 0;
-                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy);
-                    SDL_RenderDrawPoint(renderer, headX + dx, mouthY + dy + 1);
-                }
-            }
-        }
-
+                if (todState == 0) {
                     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
                     for (int i = 0; i < 42; i++) {
                         int sx = (i * 197 + 43) % screenW;
@@ -667,7 +591,6 @@ struct NintendoMiiPresenter {
             SDL_Rect sprDst = { box.x + 14, box.y + 24 + headOffY / 2, box.w - 28, box.h - 54 };
             SDL_RenderCopy(renderer, activeSprite, nullptr, &sprDst);
         } else {
-            // 1. Balanced Medium-Build Mii Trapezoid Suit Torso
             int torsoTopY = deskTopY - 52 + headOffY / 3;
             int torsoH = 54;
             for (int row = 0; row < torsoH; row++) {
@@ -682,7 +605,6 @@ struct NintendoMiiPresenter {
             DrawFilledCircle(renderer, cx - 21, torsoTopY + 8, 9);
             DrawFilledCircle(renderer, cx + 21, torsoTopY + 8, 9);
 
-            // Crisp White V-Collar & Royal-Blue Tie
             SDL_SetRenderDrawColor(renderer, 246, 249, 255, 255);
             for (int row = 0; row < 24; row++) {
                 int halfW = 13 - row / 2;
@@ -694,7 +616,6 @@ struct NintendoMiiPresenter {
             SDL_RenderFillRect(renderer, &tieKnot);
             SDL_RenderFillRect(renderer, &tieBody);
 
-            // 2. Balanced Medium Mii Oval Head (rx = 34, ry = 41) + Full Wrap-Around Hair
             int headX = cx;
             int headY = torsoTopY - 41 + headOffY;
             int headRx = 34;
@@ -738,7 +659,6 @@ struct NintendoMiiPresenter {
             SDL_SetRenderDrawColor(renderer, 126, 92, 62, 170);
             DrawFilledEllipse(renderer, headX - 4, headY - 33, 18, 3);
 
-            // 3. Thick Angled Dark Eyebrows
             int eyeY = headY - 1;
             int browY = eyeY - 11;
             SDL_SetRenderDrawColor(renderer, 34, 22, 14, 255);
@@ -751,6 +671,7 @@ struct NintendoMiiPresenter {
                     SDL_RenderDrawLine(renderer, headX + 9, browY + 2 + t, headX + 22, browY - 2 + t);
                 }
             }
+
             if (expr == MiiExpr::Blink || expr == MiiExpr::TalkHappy) {
                 SDL_SetRenderDrawColor(renderer, 30, 24, 24, 255);
                 SDL_Rect closedL = { headX - 20, eyeY, 11, 3 };
@@ -803,17 +724,78 @@ struct NintendoMiiPresenter {
             SDL_RenderDrawLine(renderer, headX - 3, headY + 13, headX + 2, headY + 13);
 
             int mouthY = headY + 22;
+            static SDL_Texture* openMouthTex = nullptr;
+            if (!openMouthTex) {
+                const int MW = 48, MH = 36;
+                SDL_Surface* ms = SDL_CreateRGBSurfaceWithFormat(0, MW, MH, 32, SDL_PIXELFORMAT_RGBA8888);
+                if (ms) {
+                    Uint32* px = static_cast<Uint32*>(ms->pixels);
+                    float cxM = (MW - 1) * 0.5f;
+                    float cyM = (MH - 1) * 0.44f;
+                    for (int y = 0; y < MH; y++) {
+                        for (int x = 0; x < MW; x++) {
+                            float nx = (x - cxM) / 14.5f;
+                            float ny = (y - cyM) / 10.5f;
+                            float topClip = (ny < -0.25f) ? (-0.25f - ny) * 3.8f : 0.0f;
+                            float dist = std::sqrt(nx * nx + ny * ny) + topClip;
+
+                            if (dist > 1.08f) {
+                                px[y * MW + x] = SDL_MapRGBA(ms->format, 0, 0, 0, 0);
+                                continue;
+                            }
+
+                            float aa = std::min(1.0f, (1.08f - dist) * 9.0f);
+                            if (dist > 0.88f) {
+                                px[y * MW + x] = SDL_MapRGBA(ms->format, 195, 138, 118, static_cast<Uint8>(aa * 220.0f));
+                                continue;
+                            }
+
+                            float depth = std::max(0.0f, 1.0f - (nx * nx * 0.45f + ny * ny * 0.45f));
+                            float r = 78.0f + depth * 52.0f;
+                            float g = 22.0f + depth * 14.0f;
+                            float b = 32.0f + depth * 18.0f;
+
+                            if (ny < 0.05f && std::abs(nx) < 0.72f) {
+                                float toothShade = 0.86f + 0.14f * (1.0f - nx * nx);
+                                r = 248.0f * toothShade;
+                                g = 246.0f * toothShade;
+                                b = 242.0f * toothShade;
+                            }
+
+                            float tx = nx / 0.62f;
+                            float ty = (ny - 0.52f) / 0.48f;
+                            float tDist = tx * tx + ty * ty;
+                            if (tDist < 1.0f && ny > 0.12f) {
+                                float tLit = 0.75f + 0.25f * (1.0f - tDist);
+                                float groove = 1.0f - std::exp(-(nx * nx) * 35.0f) * 0.12f;
+                                r = std::min(255.0f, 224.0f * tLit * groove);
+                                g = std::min(255.0f, 96.0f * tLit * groove);
+                                b = std::min(255.0f, 112.0f * tLit * groove);
+                            }
+
+                            px[y * MW + x] = SDL_MapRGBA(ms->format,
+                                static_cast<Uint8>(r), static_cast<Uint8>(g), static_cast<Uint8>(b),
+                                static_cast<Uint8>(aa * 255.0f));
+                        }
+                    }
+                    openMouthTex = SDL_CreateTextureFromSurface(renderer, ms);
+                    SDL_SetTextureBlendMode(openMouthTex, SDL_BLENDMODE_BLEND);
+                    SDL_FreeSurface(ms);
+                }
+            }
+
             if ((expr == MiiExpr::TalkHappy && mouthOpen) || expr == MiiExpr::Surprise) {
-                SDL_SetRenderDrawColor(renderer, 165, 48, 58, 255);
-                DrawFilledEllipse(renderer, headX, mouthY, 7, 6);
-                SDL_SetRenderDrawColor(renderer, 235, 115, 120, 255);
-                DrawFilledEllipse(renderer, headX, mouthY + 2, 4, 2);
-            } else if (expr == MiiExpr::TalkHappy || expr == MiiExpr::Smile) {
-                SDL_SetRenderDrawColor(renderer, 180, 55, 65, 255);
-                DrawFilledEllipse(renderer, headX, mouthY, 10, 5);
-                SDL_SetRenderDrawColor(renderer, 252, 222, 196, 255);
-                SDL_Rect cutTop = { headX - 11, mouthY - 6, 22, 6 };
-                SDL_RenderFillRect(renderer, &cutTop);
+                if (openMouthTex) {
+                    int mw = (expr == MiiExpr::Surprise) ? 22 : 26;
+                    int mh = (expr == MiiExpr::Surprise) ? 20 : 19;
+                    SDL_Rect mDst = { headX - mw / 2, mouthY - mh / 2 + 1, mw, mh };
+                    SDL_RenderCopy(renderer, openMouthTex, nullptr, &mDst);
+                }
+            } else if (expr == MiiExpr::TalkHappy) {
+                if (openMouthTex) {
+                    SDL_Rect mDst = { headX - 11, mouthY - 5, 22, 11 };
+                    SDL_RenderCopy(renderer, openMouthTex, nullptr, &mDst);
+                }
             } else if (expr == MiiExpr::Sorrow) {
                 SDL_SetRenderDrawColor(renderer, 45, 30, 30, 255);
                 for (int dx = -8; dx <= 8; dx++) {
