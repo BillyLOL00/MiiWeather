@@ -31,7 +31,6 @@ target_link_libraries(MiiWeather
     mpg123
     SDL2_image
     jpeg
-    webp
     SDL2
     CURL::libcurl
     mbedtls
