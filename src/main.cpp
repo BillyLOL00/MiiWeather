@@ -192,11 +192,6 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
             auto codes = ParseIntArray(response, "\"weather_code\":", dailyPos);
             auto highs = ParseIntArray(response, "\"temperature_2m_max\":", dailyPos);
             auto lows  = ParseIntArray(response, "\"temperature_2m_min\":", dailyPos);
-     if (!result.daily.empty() && result.fetchSuccess) {
-         int curRounded = static_cast<int>(std::round(result.tempF));
-         if (curRounded > result.daily[0].highF) result.daily[0].highF = curRounded;
-         if (curRounded < result.daily[0].lowF)  result.daily[0].lowF  = curRounded;
-     }
 
             size_t count = std::min({ times.size(), codes.size(), highs.size(), lows.size(), size_t(7) });
             for (size_t i = 0; i < count; i++) {
@@ -206,6 +201,11 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
                 df.highF = highs[i];
                 df.lowF = lows[i];
                 result.daily.push_back(df);
+            }
+            if (!result.daily.empty() && result.fetchSuccess) {
+                int curRounded = static_cast<int>(std::round(result.tempF));
+                if (curRounded > result.daily[0].highF) result.daily[0].highF = curRounded;
+                if (curRounded < result.daily[0].lowF)  result.daily[0].lowF  = curRounded;
             }
         }
     }
@@ -226,13 +226,21 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     std::string cleanQuery = query.substr(first, last - first + 1);
     if (cleanQuery.size() < 2) return false;
 
+    bool isNumericQuery = true;
+    for (char ch : cleanQuery) {
+        if (!std::isdigit(static_cast<unsigned char>(ch)) && ch != '-' && ch != ' ') {
+            isNumericQuery = false;
+            break;
+        }
+    }
+
     CURL* curl = curl_easy_init();
     if (!curl) return false;
 
     char* escaped = curl_easy_escape(curl, cleanQuery.c_str(), static_cast<int>(cleanQuery.size()));
     std::string geoHost = std::string("geocoding-api.") + "open-meteo.com";
     std::string fullUrl = "https://" + geoHost + "/v1/search?name="
-                        + (escaped ? escaped : "") + "&count=1&language=en&format=json";
+                        + (escaped ? escaped : "") + "&count=5&language=en&format=json";
     if (escaped) curl_free(escaped);
 
     std::string response;
@@ -249,22 +257,42 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     if (curl_easy_perform(curl) == CURLE_OK && !response.empty()) {
         size_t resPos = response.find("\"results\":[{");
         if (resPos != std::string::npos) {
-            size_t nPos = response.find("\"name\":\"", resPos);
-            size_t latPos = response.find("\"latitude\":", resPos);
-            size_t lonPos = response.find("\"longitude\":", resPos);
-            if (nPos != std::string::npos && latPos != std::string::npos && lonPos != std::string::npos) {
+            size_t searchPos = resPos;
+            while (true) {
+                size_t nPos = response.find("\"name\":\"", searchPos);
+                if (nPos == std::string::npos) break;
+                size_t nextObj = response.find("},{", nPos);
+                size_t blockEnd = (nextObj != std::string::npos) ? nextObj : response.size();
+
                 size_t nEnd = response.find('"', nPos + 8);
-                std::string city = (nEnd != std::string::npos) ? response.substr(nPos + 8, nEnd - (nPos + 8)) : cleanQuery;
-                std::string admin;
-                size_t aPos = response.find("\"admin1\":\"", resPos);
-                if (aPos != std::string::npos) {
-                    size_t aEnd = response.find('"', aPos + 10);
-                    if (aEnd != std::string::npos) admin = response.substr(aPos + 10, aEnd - (aPos + 10));
+                std::string city = (nEnd != std::string::npos) ? response.substr(nPos + 8, nEnd - (nPos + 8)) : "";
+
+                long population = 0;
+                size_t popPos = response.find("\"population\":", nPos);
+                if (popPos != std::string::npos && popPos < blockEnd) {
+                    population = std::atol(response.c_str() + popPos + 13);
                 }
-                outName = admin.empty() ? city : (city + ", " + admin);
-                outLat = std::atof(response.c_str() + latPos + 11);
-                outLon = std::atof(response.c_str() + lonPos + 12);
-                ok = true;
+
+                bool validMatch = isNumericQuery || (population >= 500);
+
+                size_t latPos = response.find("\"latitude\":", nPos);
+                size_t lonPos = response.find("\"longitude\":", nPos);
+                if (validMatch && !city.empty() && latPos != std::string::npos && lonPos != std::string::npos) {
+                    std::string admin;
+                    size_t aPos = response.find("\"admin1\":\"", nPos);
+                    if (aPos != std::string::npos && aPos < blockEnd) {
+                        size_t aEnd = response.find('"', aPos + 10);
+                        if (aEnd != std::string::npos) admin = response.substr(aPos + 10, aEnd - (aPos + 10));
+                    }
+                    outName = admin.empty() ? city : (city + ", " + admin);
+                    outLat = std::atof(response.c_str() + latPos + 11);
+                    outLon = std::atof(response.c_str() + lonPos + 12);
+                    ok = true;
+                    break;
+                }
+
+                if (nextObj == std::string::npos) break;
+                searchPos = nextObj + 3;
             }
         }
     }
@@ -317,20 +345,42 @@ int main(int argc, char** argv) {
     SDL_Window* window = SDL_CreateWindow("MiiWeather",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
     SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-        SDL_RenderSetLogicalSize(renderer, 1280, 720);
+    SDL_RenderSetLogicalSize(renderer, 1280, 720);
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
 
-    Mix_Music* bgm = Mix_LoadMUS("fs:/vol/content/audio/bgm.mp3");
-    if (!bgm) bgm = Mix_LoadMUS("assets/audio/bgm.mp3");
-    if (!bgm) bgm = Mix_LoadMUS("Assets/audio/bgm.mp3");
+    auto loadBgmTrack = [](const char* filename) -> Mix_Music* {
+        char path[128];
+        std::snprintf(path, sizeof(path), "fs:/vol/content/audio/%s", filename);
+        Mix_Music* m = Mix_LoadMUS(path);
+        if (!m) {
+            std::snprintf(path, sizeof(path), "assets/audio/%s", filename);
+            m = Mix_LoadMUS(path);
+        }
+        if (!m) {
+            std::snprintf(path, sizeof(path), "Assets/audio/%s", filename);
+            m = Mix_LoadMUS(path);
+        }
+        return m;
+    };
 
-    float currentBgmVol = 80.0f;
+    Mix_Music* bgmDay    = loadBgmTrack("bgm.mp3");
+    Mix_Music* bgmSunset = loadBgmTrack("bgm2.mp3");
+    Mix_Music* bgmNight  = loadBgmTrack("bgm3.mp3");
+    if (!bgmSunset) bgmSunset = bgmDay;
+    if (!bgmNight)  bgmNight  = bgmDay;
+
+    Mix_Music* activeBgm  = nullptr;
+    Mix_Music* pendingBgm = nullptr;
+    float currentBgmVol   = 0.0f;
     const float bgmVolNormal = 88.0f;
     const float bgmVolDucked = 22.0f;
-    if (bgm) {
-        Mix_VolumeMusic(static_cast<int>(currentBgmVol));
-        Mix_PlayMusic(bgm, -1);
-    }
+
+    // Sunrise & Daytime (5AM-4:59PM) -> bgm.mp3 | Sunset (5PM-7:59PM) -> bgm2.mp3 | Night (8PM-4:59AM) -> bgm3.mp3
+    auto GetBgmForHour = [&](int hour24) -> Mix_Music* {
+        if (hour24 >= 20 || hour24 < 5) return bgmNight;
+        if (hour24 >= 17 && hour24 < 20) return bgmSunset;
+        return bgmDay;
+    };
 
     void* fontData = nullptr;
     uint32_t fontSize = 0;
@@ -354,6 +404,7 @@ int main(int argc, char** argv) {
     float tickerScrollX = 0.0f;
     float clockSecondsAccum = 0.0f;
     float zipErrorBannerTimer = 0.0f;
+
     auto BuildGreetingBanner = [&](int hour24, int minute) -> std::string {
         int hour12 = hour24 % 12;
         if (hour12 == 0) hour12 = 12;
@@ -391,7 +442,6 @@ int main(int argc, char** argv) {
         double activeLon = useCustomLoc ? customLon : locations[currentLocIdx].lon;
 
         if (showLoader) {
-            // Randomized 1.00 to 10.00 second official Wii U OS welcome screen
             float randomLoadSecs = 1.0f + static_cast<float>(std::rand() % 901) / 100.0f;
             RunLoadingFrames("Welcome, " + loggedInUserName, randomLoadSecs);
         }
@@ -422,6 +472,7 @@ int main(int argc, char** argv) {
     };
 
     TriggerForecastUpdate(true);
+
     Uint64 lastCounter = SDL_GetPerformanceCounter();
     while (WHBProcIsRunning()) {
         Uint64 now = SDL_GetPerformanceCounter();
@@ -439,6 +490,7 @@ int main(int argc, char** argv) {
                 presenter.localHour = currentWx.localHour;
             }
         }
+
         UpdateControllerRumble(dt);
         if (zipErrorBannerTimer > 0.0f) {
             zipErrorBannerTimer = std::max(0.0f, zipErrorBannerTimer - dt);
@@ -460,13 +512,12 @@ int main(int argc, char** argv) {
         } else if (input.btnL) {
             useCustomLoc = false;
             currentLocIdx = (currentLocIdx + locations.size() - 10) % locations.size();
-                        TriggerForecastUpdate(false);
+            TriggerForecastUpdate(false);
         } else if (input.btnA || (input.hasTouch && input.touchX >= 45 && input.touchX <= 200 && input.touchY >= 600 && input.touchY <= 650)) {
             TriggerForecastUpdate(true);
         } else if (input.btnY || (input.hasTouch && input.touchX >= 210 && input.touchX <= 340 && input.touchY >= 600 && input.touchY <= 650)) {
             std::string query = ShowSleekGlassKeyboard(renderer, fontLarge, fontMedium, fontSmall,
                 "Enter City Name or ZIP / Postal Code");
-
             if (!query.empty()) {
                 RunLoadingFrames("Searching Location...", 0.45f);
                 std::string foundName;
@@ -480,7 +531,6 @@ int main(int argc, char** argv) {
                 } else {
                     zipErrorBannerTimer = 3.6f;
                     TriggerFullControllerRumble(0.45f);
-
                 }
             }
         }
@@ -490,18 +540,44 @@ int main(int argc, char** argv) {
         presenter.mouthOpen = speaker.IsMouthOpen();
         presenter.Update(dt);
 
-        if (bgm) {
-            float targetVol = presenter.isTalking ? bgmVolDucked : bgmVolNormal;
-            float speed = presenter.isTalking ? 180.0f : 90.0f;
-            if (currentBgmVol < targetVol) currentBgmVol = std::min(targetVol, currentBgmVol + speed * dt);
-            else if (currentBgmVol > targetVol) currentBgmVol = std::max(targetVol, currentBgmVol - speed * dt);
-            Mix_VolumeMusic(static_cast<int>(currentBgmVol));
+        // Smooth Time-of-Day Music Crossfade (Day: bgm.mp3 | Sunset: bgm2.mp3 | Night: bgm3.mp3)
+        Mix_Music* desiredBgm = GetBgmForHour(currentWx.localHour);
+        if (desiredBgm != nullptr && desiredBgm != activeBgm && pendingBgm != desiredBgm) {
+            pendingBgm = desiredBgm;
+            if (!activeBgm) {
+                activeBgm = pendingBgm;
+                pendingBgm = nullptr;
+                currentBgmVol = 0.0f;
+                Mix_VolumeMusic(0);
+                Mix_FadeInMusic(activeBgm, -1, 1100);
+            }
         }
 
-        // 1. Dynamic Time-of-Day Sky (Sunrise / Day / 5PM Sunset / 10PM Night) + Realistic Drifting Clouds
+        if (activeBgm) {
+            if (pendingBgm != nullptr) {
+                currentBgmVol = std::max(0.0f, currentBgmVol - 95.0f * dt);
+                Mix_VolumeMusic(static_cast<int>(currentBgmVol));
+                if (currentBgmVol <= 0.5f) {
+                    Mix_HaltMusic();
+                    activeBgm = pendingBgm;
+                    pendingBgm = nullptr;
+                    currentBgmVol = 0.0f;
+                    Mix_VolumeMusic(0);
+                    Mix_FadeInMusic(activeBgm, -1, 1100);
+                }
+            } else {
+                float targetVol = presenter.isTalking ? bgmVolDucked : bgmVolNormal;
+                float speed = presenter.isTalking ? 180.0f : 75.0f;
+                if (currentBgmVol < targetVol) currentBgmVol = std::min(targetVol, currentBgmVol + speed * dt);
+                else if (currentBgmVol > targetVol) currentBgmVol = std::max(targetVol, currentBgmVol - speed * dt);
+                Mix_VolumeMusic(static_cast<int>(currentBgmVol));
+            }
+        }
+
+        // 1. Dynamic Time-of-Day Sky
         presenter.RenderBackdrop(renderer, 1280, 720);
 
-        // 2. Top See-Through Blue-Tinted Glass Bar + Dynamic Time & NNID Greeting
+        // 2. Top See-Through Blue-Tinted Glass Bar
         SDL_Rect topBar = { 32, 16, 1216, 80 };
         NintendoMiiPresenter::DrawFrostedGlassCard(renderer, topBar, { 24, 78, 165, 86 }, true, 20);
 
@@ -517,14 +593,13 @@ int main(int argc, char** argv) {
         } else if (currentWx.fetchSuccess) {
             std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s",
                 currentWx.tempF, currentWx.description.c_str());
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 920, 42, { 255, 255, 255, 255 });
+            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 900, 42, { 255, 255, 255, 255 });
         }
 
-        // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board & Rounded Cards
+        // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board
         SDL_Rect boardPanel = { 32, 110, 1216, 334 };
         NintendoMiiPresenter::DrawFrostedGlassCard(renderer, boardPanel, { 28, 86, 175, 76 }, true, 20);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST HIGH/LOW", 54, 122, { 215, 242, 255, 255 });
-
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST  (HIGH / LOW)", 54, 122, { 215, 242, 255, 255 });
         int numDays = currentWx.daily.empty() ? 7 : static_cast<int>(currentWx.daily.size());
         int cardW = 156, cardH = 266, gap = 14, startX = 52, cardY = 154;
 
@@ -596,7 +671,6 @@ int main(int argc, char** argv) {
                 "Sorry, No Such ZIP Or Place Exists!", errPill.x + 32, errPill.y + 6, { 255, 245, 245, alpha });
         }
 
-
         NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
             "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
 
@@ -609,10 +683,10 @@ int main(int argc, char** argv) {
 
     speaker.Stop();
     presenter.FreeSprites();
-    if (bgm) {
-        Mix_HaltMusic();
-        Mix_FreeMusic(bgm);
-    }
+    Mix_HaltMusic();
+    if (bgmNight && bgmNight != bgmDay)   Mix_FreeMusic(bgmNight);
+    if (bgmSunset && bgmSunset != bgmDay) Mix_FreeMusic(bgmSunset);
+    if (bgmDay)                           Mix_FreeMusic(bgmDay);
     if (fontLarge)  TTF_CloseFont(fontLarge);
     if (fontMedium) TTF_CloseFont(fontMedium);
     if (fontSmall)  TTF_CloseFont(fontSmall);
