@@ -192,6 +192,11 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
             auto codes = ParseIntArray(response, "\"weather_code\":", dailyPos);
             auto highs = ParseIntArray(response, "\"temperature_2m_max\":", dailyPos);
             auto lows  = ParseIntArray(response, "\"temperature_2m_min\":", dailyPos);
+     if (!result.daily.empty() && result.fetchSuccess) {
+         int curRounded = static_cast<int>(std::round(result.tempF));
+         if (curRounded > result.daily[0].highF) result.daily[0].highF = curRounded;
+         if (curRounded < result.daily[0].lowF)  result.daily[0].lowF  = curRounded;
+     }
 
             size_t count = std::min({ times.size(), codes.size(), highs.size(), lows.size(), size_t(7) });
             for (size_t i = 0; i < count; i++) {
@@ -509,7 +514,7 @@ int main(int argc, char** argv) {
         if (!currentWx.isOnline) {
             NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, "OFFLINE", 1115, 42, { 255, 115, 115, 255 });
         } else if (currentWx.fetchSuccess) {
-            std::snprintf(statusRight, sizeof(statusRight), "%.0f F  |  %s",
+            std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s"
                 currentWx.tempF, currentWx.description.c_str());
             NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 920, 42, { 255, 255, 255, 255 });
         }
@@ -517,7 +522,7 @@ int main(int argc, char** argv) {
         // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board & Rounded Cards
         SDL_Rect boardPanel = { 32, 110, 1216, 334 };
         NintendoMiiPresenter::DrawFrostedGlassCard(renderer, boardPanel, { 28, 86, 175, 76 }, true, 20);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST", 54, 122, { 215, 242, 255, 255 });
+        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST HIGH/LOW", 54, 122, { 215, 242, 255, 255 });
 
         int numDays = currentWx.daily.empty() ? 7 : static_cast<int>(currentWx.daily.size());
         int cardW = 156, cardH = 266, gap = 14, startX = 52, cardY = 154;
