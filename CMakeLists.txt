@@ -22,7 +22,12 @@ target_link_directories(MiiWeather PRIVATE
 )
 
 target_link_libraries(MiiWeather
-    ${SDL2_DEPS_LIBRARIES}
+    ${SDL2_DEPS_STATIC_LIBRARIES}
+    harfbuzz
+    freetype
+    bz2
+    png
+    z
     CURL::libcurl
     mbedtls
     mbedx509
@@ -41,4 +46,3 @@ wut_create_wuhb(MiiWeather
     TVSPLASH "${CMAKE_CURRENT_SOURCE_DIR}/assets/BootTvTex.tga"
     DRCSPLASH "${CMAKE_CURRENT_SOURCE_DIR}/assets/bootDrcTex.tga"
 )
-
