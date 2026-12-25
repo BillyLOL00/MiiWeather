@@ -99,7 +99,6 @@ struct NintendoMiiPresenter {
         spriteH = 0;
     }
 
-    // Loads PNG and converts pure-black background pixels (r<12, g<12, b<12) to transparent alpha
     SDL_Texture* LoadKeyedMiiTexture(SDL_Renderer* renderer, const char* path, int& outW, int& outH) {
         SDL_Surface* raw = IMG_Load(path);
         if (!raw) return nullptr;
@@ -199,7 +198,6 @@ struct NintendoMiiPresenter {
         headOffsetY  = breathe * 1.3f + talkBounce - (1.0f - pop) * 14.0f;
         paperOffsetY = -std::abs(breathe) * 1.6f + (1.0f - pop) * 12.0f;
 
-        // Smooth Mii Channel / WaraWara Plaza left hand-nub gesture when talking
         float targetGesture = isTalking ? -(std::sin(time * 9.5f) * 0.5f + 0.5f) * 8.5f : 0.0f;
         leftNubGestureY += (targetGesture - leftNubGestureY) * std::min(1.0f, dt * 14.0f);
     }
@@ -621,18 +619,18 @@ struct NintendoMiiPresenter {
         else if (expr == MiiExpr::Hot && texHot)                activeSprite = texHot;
 
         if (activeSprite && spriteW > 0 && spriteH > 0) {
-            // Crop head + solid royal-blue shirt ONLY (hiding lower arms & brown pants behind the desk)
+            // Scaled cleanly (102x112) so his full face, mouth expressions, and blue shirt sit above the newspaper!
             SDL_Rect bodySrc = {
                 static_cast<int>(spriteW * 0.30f),
                 static_cast<int>(spriteH * 0.25f),
                 static_cast<int>(spriteW * 0.40f),
                 static_cast<int>(spriteH * 0.44f)
             };
-            int dstW = 148;
-            int dstH = 162;
+            int dstW = 102;
+            int dstH = 112;
             SDL_Rect bodyDst = {
                 cx - dstW / 2,
-                deskTopY - dstH + 14 + headOffY,
+                deskTopY - dstH - 12 + headOffY,
                 dstW,
                 dstH
             };
@@ -699,11 +697,11 @@ struct NintendoMiiPresenter {
         SDL_SetRenderDrawColor(renderer, 235, 52, 58, 255);
         DrawFilledCircle(renderer, deskX + 12, deskTopY + 18, 3);
 
-        // Folded Weather Newspaper Resting Cleanly ABOVE the Desk
-        int paperW = 108;
-        int paperH = 50;
+        // Folded Weather Newspaper Resting Cleanly Below His Chin
+        int paperW = 104;
+        int paperH = 38;
         int paperX = cx - paperW / 2;
-        int paperY = deskTopY - paperH + 2 + static_cast<int>(std::round(paperOffsetY));
+        int paperY = deskTopY - paperH + 3 + static_cast<int>(std::round(paperOffsetY));
 
         DrawRoundedFill(renderer, { paperX + 2, paperY + 3, paperW, paperH }, 5, { 8, 16, 36, 95 });
         DrawRoundedFill(renderer, { paperX, paperY, paperW, paperH }, 5, { 246, 243, 233, 255 });
@@ -715,19 +713,19 @@ struct NintendoMiiPresenter {
         SDL_RenderDrawLine(renderer, paperX + paperW / 2, paperY + 2, paperX + paperW / 2, paperY + paperH - 2);
 
         SDL_SetRenderDrawColor(renderer, 34, 122, 210, 255);
-        SDL_Rect masthead = { paperX + 5, paperY + 5, paperW - 10, 7 };
+        SDL_Rect masthead = { paperX + 5, paperY + 4, paperW - 10, 6 };
         SDL_RenderFillRect(renderer, &masthead);
 
         SDL_SetRenderDrawColor(renderer, 165, 172, 184, 255);
-        for (int r = 0; r < 4; r++) {
-            SDL_Rect colL = { paperX + 6, paperY + 16 + r * 8, 40, 3 };
+        for (int r = 0; r < 3; r++) {
+            SDL_Rect colL = { paperX + 6, paperY + 14 + r * 7, 40, 3 };
             SDL_RenderFillRect(renderer, &colL);
         }
         SDL_SetRenderDrawColor(renderer, 85, 165, 235, 255);
-        SDL_Rect photoBox = { paperX + paperW / 2 + 6, paperY + 16, 38, 25 };
+        SDL_Rect photoBox = { paperX + paperW / 2 + 6, paperY + 13, 38, 20 };
         SDL_RenderFillRect(renderer, &photoBox);
         DrawWeatherIcon(renderer, (weather == WeatherType::Sunny) ? 0 : 3, isDay,
-                        photoBox.x + 19, photoBox.y + 12, 6);
+                        photoBox.x + 19, photoBox.y + 10, 5);
 
         // Two 3D Royal-Blue Hand Nubs Cropped Directly From Your Mii Sprite (with WaraWara Plaza Talk Gesture!)
         int leftGestureOff = static_cast<int>(std::round(leftNubGestureY));
@@ -744,14 +742,14 @@ struct NintendoMiiPresenter {
                 static_cast<int>(spriteW * 0.046f),
                 static_cast<int>(spriteH * 0.046f)
             };
-            SDL_Rect leftNubDst  = { paperX - 13, paperY + 14 + leftGestureOff, 22, 22 };
-            SDL_Rect rightNubDst = { paperX + paperW - 9, paperY + 14, 22, 22 };
+            SDL_Rect leftNubDst  = { paperX - 12, paperY + 9 + leftGestureOff, 20, 20 };
+            SDL_Rect rightNubDst = { paperX + paperW - 8, paperY + 9, 20, 20 };
             SDL_RenderCopy(renderer, texNeutral, &leftNubSrc, &leftNubDst);
             SDL_RenderCopy(renderer, texNeutral, &rightNubSrc, &rightNubDst);
         } else {
             SDL_SetRenderDrawColor(renderer, 24, 92, 205, 255);
-            DrawFilledCircle(renderer, paperX - 3, paperY + 24 + leftGestureOff, 10);
-            DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 24, 10);
+            DrawFilledCircle(renderer, paperX - 3, paperY + 18 + leftGestureOff, 9);
+            DrawFilledCircle(renderer, paperX + paperW + 3, paperY + 18, 9);
         }
 
         // 3D Porcelain Coffee Mug with Rising Steam
