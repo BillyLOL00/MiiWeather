@@ -99,15 +99,7 @@ struct NintendoMiiPresenter {
         spriteH = 0;
     }
 
-    SDL_Texture* LoadKeyedMiiTexture(SDL_Renderer* renderer, const char* path, int& outW, int& outH) {
-        SDL_Surface* raw = IMG_Load(path);
-        if (!raw) return nullptr;
-        SDL_Surface* surf = SDL_ConvertSurfaceFormat(raw, SDL_PIXELFORMAT_RGBA8888, 0);
-        SDL_FreeSurface(raw);
-        if (!surf) return nullptr;
-
-        Uint32* px = static_cast<Uint32*>(surf->pixels);
-        // Fast cropped loader: only processes the upper-body + hand-nub region and keys black in <50ms!
+    // Fast cropped bitmask loader: keys black background only in the cropped region (<50ms total!)
     SDL_Texture* LoadKeyedMiiTexture(SDL_Renderer* renderer, const char* path, int& outW, int& outH) {
         SDL_Surface* raw = IMG_Load(path);
         if (!raw) return nullptr;
@@ -127,7 +119,6 @@ struct NintendoMiiPresenter {
             Uint32* row = px + y * w;
             for (int x = x0; x < x1; x++) {
                 Uint32 c = row[x];
-                // RGBA8888: R is bits 31..24, G is 23..16, B is 15..8
                 if (((c >> 24) & 0xFF) < 12 && ((c >> 16) & 0xFF) < 12 && ((c >> 8) & 0xFF) < 12) {
                     row[x] = 0x00000000u;
                 }
@@ -142,6 +133,27 @@ struct NintendoMiiPresenter {
         return tex;
     }
 
+    void EnsureMiiSpritesLoaded(SDL_Renderer* renderer, const std::string& folderName) {
+        if (loadedMiiFolder == folderName) return;
+        FreeSprites();
+        loadedMiiFolder = folderName;
+        if (folderName.empty()) return;
+
+        auto tryLoad = [&](const char* file) -> SDL_Texture* {
+            int w = 0, h = 0;
+            char path[256];
+            std::snprintf(path, sizeof(path), "fs:/vol/content/miis/%s/%s", folderName.c_str(), file);
+            SDL_Texture* t = LoadKeyedMiiTexture(renderer, path, w, h);
+            if (!t) {
+                std::snprintf(path, sizeof(path), "assets/miis/%s/%s", folderName.c_str(), file);
+                t = LoadKeyedMiiTexture(renderer, path, w, h);
+            }
+            if (!t) {
+                std::snprintf(path, sizeof(path), "sd:/wiiu/apps/miis/%s/%s", folderName.c_str(), file);
+                t = LoadKeyedMiiTexture(renderer, path, w, h);
+            }
+            if (t && w > 0 && h > 0) {
+                spriteW = w;
                 spriteH = h;
             }
             return t;
@@ -318,25 +330,34 @@ struct NintendoMiiPresenter {
             for (int gx = 16; gx < screenW; gx += 24) {
                 SDL_Rect dot = { gx, gy, 2, 2 };
                 SDL_RenderFillRect(renderer, &dot);
-                if (activeSprite && spriteW > 0 && spriteH > 0) {
-            // Includes full spiky hair top (0.18f) down through his solid royal-blue shirt (0.69f)
-            SDL_Rect bodySrc = {
-                static_cast<int>(spriteW * 0.30f),
-                static_cast<int>(spriteH * 0.18f),
-                static_cast<int>(spriteW * 0.40f),
-                static_cast<int>(spriteH * 0.51f)
-            };
-            int dstW = 100;
-            int dstH = 124;
-            SDL_Rect bodyDst = {
-                cx - dstW / 2,
-                deskTopY - dstH - 10 + headOffY,
-                dstW,
-                dstH
-            };
-            SDL_RenderCopy(renderer, activeSprite, &bodySrc, &bodyDst);
+            }
         }
 
+        SDL_SetRenderDrawColor(renderer, 0, 154, 199, 255);
+        SDL_Rect bottomAccent = { 0, screenH - 6, screenW, 6 };
+        SDL_RenderFillRect(renderer, &bottomAccent);
+
+        int cx = screenW / 2;
+        int cy = screenH / 2 - 38;
+
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 255);
+        DrawFilledCircle(renderer, cx, cy, 46);
+        for (int a = 0; a < 360; a += 2) {
+            float rad = a * 3.14159f / 180.0f;
+            int rx = cx + static_cast<int>(std::cos(rad) * 46.0f);
+            int ry = cy + static_cast<int>(std::sin(rad) * 46.0f);
+            SDL_SetRenderDrawColor(renderer, 0, 154, 199, 180);
+            SDL_RenderDrawPoint(renderer, rx, ry);
+        }
+        SDL_SetRenderDrawColor(renderer, 255, 196, 38, 255);
+        DrawFilledCircle(renderer, cx - 10, cy - 8, 13);
+        SDL_SetRenderDrawColor(renderer, 86, 174, 232, 255);
+        DrawFilledCircle(renderer, cx + 6, cy + 5, 13);
+        DrawFilledCircle(renderer, cx - 6, cy + 8, 10);
+        DrawFilledCircle(renderer, cx + 16, cy + 8, 10);
+
+        int spinY = cy + 74;
+        const int segs = 16;
         for (int i = 0; i < segs; i++) {
             float angle = (static_cast<float>(i) / segs) * 6.28318f + animTime * 4.2f;
             float fade = static_cast<float>(i) / segs;
@@ -589,6 +610,7 @@ struct NintendoMiiPresenter {
             DrawFilledEllipse(renderer, cx - 60, cy + 4, 58, 24);
         }
     }
+
     void RenderReporterBox(SDL_Renderer* renderer, TTF_Font* fontSmall, const SDL_Rect& box,
                            const MiiAnchorProfile& mii) {
         DrawFrostedGlassCard(renderer, box, { 24, 78, 165, 86 }, true, 20);
@@ -607,18 +629,18 @@ struct NintendoMiiPresenter {
         else if (expr == MiiExpr::Hot && texHot)                activeSprite = texHot;
 
         if (activeSprite && spriteW > 0 && spriteH > 0) {
-            // Scaled cleanly (102x112) so his full face, mouth expressions, and blue shirt sit above the newspaper!
+            // Includes full spiky hair top (0.18f) down through his solid royal-blue shirt (0.69f)
             SDL_Rect bodySrc = {
                 static_cast<int>(spriteW * 0.30f),
-                static_cast<int>(spriteH * 0.25f),
+                static_cast<int>(spriteH * 0.18f),
                 static_cast<int>(spriteW * 0.40f),
-                static_cast<int>(spriteH * 0.44f)
+                static_cast<int>(spriteH * 0.51f)
             };
-            int dstW = 102;
-            int dstH = 112;
+            int dstW = 100;
+            int dstH = 124;
             SDL_Rect bodyDst = {
                 cx - dstW / 2,
-                deskTopY - dstH - 12 + headOffY,
+                deskTopY - dstH - 10 + headOffY,
                 dstW,
                 dstH
             };
