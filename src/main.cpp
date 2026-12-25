@@ -31,6 +31,7 @@ struct LiveWeather {
     double tempF = 0.0;
     int wmoCode = 0;
     bool isDay = true;
+    int utcOffsetSeconds = -21600;
     int localHour = 12;
     int localMinute = 0;
     std::string description = "Unavailable";
@@ -158,19 +159,13 @@ LiveWeather FetchLiveWeather(double lat, double lon) {
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 
     if (curl_easy_perform(curl) == CURLE_OK && !response.empty()) {
+        size_t offPos = response.find("\"utc_offset_seconds\":");
+        if (offPos != std::string::npos) {
+            result.utcOffsetSeconds = std::atoi(response.c_str() + offPos + 21);
+        }
+
         size_t curPos = response.find("\"current\"");
         if (curPos != std::string::npos) {
-            size_t timePos = response.find("\"time\":\"", curPos);
-            if (timePos != std::string::npos) {
-                size_t tSep = response.find('T', timePos + 8);
-                if (tSep != std::string::npos) {
-                    int hh = 12, mm = 0;
-                    if (std::sscanf(response.c_str() + tSep + 1, "%d:%d", &hh, &mm) == 2) {
-                        result.localHour = hh;
-                        result.localMinute = mm;
-                    }
-                }
-            }
             size_t tempPos = response.find("\"temperature_2m\":", curPos);
             if (tempPos != std::string::npos) {
                 result.tempF = std::atof(response.c_str() + tempPos + 17);
@@ -402,8 +397,26 @@ int main(int argc, char** argv) {
     LiveWeather currentWx;
     std::string currentScript;
     float tickerScrollX = 0.0f;
-    float clockSecondsAccum = 0.0f;
     float zipErrorBannerTimer = 0.0f;
+
+    bool hasHomeOffset = false;
+    int homeUtcOffsetSec = -21600;
+
+    // Live Multi-Timezone Clock synced directly to the Wii U Hardware RTC (OSGetTime)
+    auto UpdateLiveCityClock = [&]() {
+        if (!hasHomeOffset && currentWx.fetchSuccess && !useCustomLoc) {
+            homeUtcOffsetSec = currentWx.utcOffsetSeconds;
+            hasHomeOffset = true;
+        }
+        int64_t localSecs2000 = OSTicksToSeconds(OSGetTime());
+        int64_t utcSecs2000   = localSecs2000 - static_cast<int64_t>(homeUtcOffsetSec);
+        int64_t citySecs2000  = utcSecs2000 + static_cast<int64_t>(currentWx.utcOffsetSeconds);
+        OSCalendarTime cal{};
+        OSTicksToCalendarTime(OSSecondsToTicks(citySecs2000), &cal);
+        currentWx.localHour = cal.tm_hour;
+        currentWx.localMinute = cal.tm_min;
+        presenter.localHour = currentWx.localHour;
+    };
 
     auto BuildGreetingBanner = [&](int hour24, int minute) -> std::string {
         int hour12 = hour24 % 12;
@@ -447,21 +460,21 @@ int main(int argc, char** argv) {
         }
 
         currentWx = FetchLiveWeather(activeLat, activeLon);
-        clockSecondsAccum = 0.0f;
+        UpdateLiveCityClock();
         tickerScrollX = 0.0f;
 
         char script[320];
         if (!currentWx.isOnline) {
-            presenter.OnWeatherChanged(WeatherType::Rainy, true, 12);
+            presenter.OnWeatherChanged(WeatherType::Rainy, true, currentWx.localHour, 70.0);
             std::snprintf(script, sizeof(script),
                 "Oops! There is no active internet connection. Please connect your Wii U to Wi-Fi and press A!");
         } else if (!currentWx.fetchSuccess) {
-            presenter.OnWeatherChanged(WeatherType::PartlyCloudy, true, 12);
+            presenter.OnWeatherChanged(WeatherType::PartlyCloudy, true, currentWx.localHour, 70.0);
             std::snprintf(script, sizeof(script),
                 "Hmm, I could not reach the weather report for %s right now. Press A to try again!",
                 activeName.c_str());
         } else {
-            presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode), currentWx.isDay, currentWx.localHour);
+            presenter.OnWeatherChanged(WeatherTypeFromWMO(currentWx.wmoCode), currentWx.isDay, currentWx.localHour, currentWx.tempF);
             std::snprintf(script, sizeof(script),
                 "Hello %s! Here is the forecast for %s. It is currently %.0f degrees and %s!",
                 loggedInUserName.c_str(), activeName.c_str(), currentWx.tempF, currentWx.description.c_str());
@@ -480,16 +493,8 @@ int main(int argc, char** argv) {
         if (dt > 0.05f) dt = 0.05f;
         lastCounter = now;
 
-        clockSecondsAccum += dt;
-        if (clockSecondsAccum >= 60.0f) {
-            clockSecondsAccum -= 60.0f;
-            currentWx.localMinute++;
-            if (currentWx.localMinute >= 60) {
-                currentWx.localMinute = 0;
-                currentWx.localHour = (currentWx.localHour + 1) % 24;
-                presenter.localHour = currentWx.localHour;
-            }
-        }
+        // Continuously sync with the live Wii U hardware RTC clock (never resets on Refresh!)
+        UpdateLiveCityClock();
 
         UpdateControllerRumble(dt);
         if (zipErrorBannerTimer > 0.0f) {
