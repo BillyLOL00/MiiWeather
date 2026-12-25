@@ -294,6 +294,7 @@ static bool SearchLocationByQuery(const std::string& query, std::string& outName
     curl_easy_cleanup(curl);
     return ok;
 }
+
 int main(int argc, char** argv) {
     WHBProcInit();
     WHBMountSdCard();
@@ -303,7 +304,6 @@ int main(int argc, char** argv) {
     curl_global_init(CURL_GLOBAL_DEFAULT);
     std::srand(static_cast<unsigned int>(OSGetSystemTime() & 0xFFFFFFFF));
 
-    // Read whoever is currently logged into the Wii U console
     nn::act::SlotNo slot = nn::act::GetSlotNo();
     int16_t rawUserName[nn::act::MiiNameSize]{};
     std::string loggedInUserName = "Friend";
@@ -337,10 +337,21 @@ int main(int argc, char** argv) {
     Mix_Init(MIX_INIT_MP3);
     TTF_Init();
 
-    SDL_Window* window = SDL_CreateWindow("MiiWeather",
+    // Independent TV Window (1280x720) and GamePad DRC Window (854x480)
+    SDL_Window* tvWindow = SDL_CreateWindow("MiiWeather TV",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    SDL_RenderSetLogicalSize(renderer, 1280, 720);
+    SDL_Renderer* tvRenderer = SDL_CreateRenderer(tvWindow, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    SDL_RenderSetLogicalSize(tvRenderer, 1280, 720);
+
+    SDL_Window* drcWindow = SDL_CreateWindow("MiiWeather DRC",
+        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 854, 480, SDL_WINDOW_WIIU_DRC);
+    SDL_Renderer* drcRenderer = drcWindow
+        ? SDL_CreateRenderer(drcWindow, -1, SDL_RENDERER_ACCELERATED)
+        : nullptr;
+    if (drcRenderer) {
+        SDL_RenderSetLogicalSize(drcRenderer, 1280, 720);
+    }
+
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
 
     auto loadBgmTrack = [](const char* filename) -> Mix_Music* {
@@ -370,7 +381,6 @@ int main(int argc, char** argv) {
     const float bgmVolNormal = 88.0f;
     const float bgmVolDucked = 22.0f;
 
-    // Sunrise & Daytime (5AM-4:59PM) -> bgm.mp3 | Sunset (5PM-7:59PM) -> bgm2.mp3 | Night (8PM-4:59AM) -> bgm3.mp3
     auto GetBgmForHour = [&](int hour24) -> Mix_Music* {
         if (hour24 >= 20 || hour24 < 5) return bgmNight;
         if (hour24 >= 17 && hour24 < 20) return bgmSunset;
@@ -402,7 +412,6 @@ int main(int argc, char** argv) {
     bool hasHomeOffset = false;
     int homeUtcOffsetSec = -21600;
 
-    // Live Multi-Timezone Clock synced directly to the Wii U Hardware RTC (OSGetTime)
     auto UpdateLiveCityClock = [&]() {
         if (!hasHomeOffset && currentWx.fetchSuccess && !useCustomLoc) {
             homeUtcOffsetSec = currentWx.utcOffsetSeconds;
@@ -444,8 +453,12 @@ int main(int argc, char** argv) {
             float dt = static_cast<float>(now - prev) / static_cast<float>(SDL_GetPerformanceFrequency());
             prev = now;
             elapsed += dt;
-            presenter.RenderLoadingScreen(renderer, fontMedium, fontSmall, 1280, 720, elapsed, msg);
-            SDL_RenderPresent(renderer);
+            presenter.RenderLoadingScreen(tvRenderer, fontMedium, fontSmall, 1280, 720, elapsed, msg);
+            SDL_RenderPresent(tvRenderer);
+            if (drcRenderer) {
+                presenter.RenderLoadingScreen(drcRenderer, fontMedium, fontSmall, 1280, 720, elapsed, msg);
+                SDL_RenderPresent(drcRenderer);
+            }
         }
     };
 
@@ -486,6 +499,123 @@ int main(int argc, char** argv) {
 
     TriggerForecastUpdate(true);
 
+    auto RenderForecastScene = [&](SDL_Renderer* r, bool wiimoteMode, bool showIRCursor, int irX, int irY, float dt) {
+        if (!r) return;
+
+        // 1. Dynamic Time-of-Day Sky
+        presenter.RenderBackdrop(r, 1280, 720);
+
+        // 2. Top See-Through Blue-Tinted Glass Bar
+        SDL_Rect topBar = { 32, 16, 1216, 80 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(r, topBar, { 24, 78, 165, 86 }, true, 20);
+
+        std::string activeName = useCustomLoc ? customLocName : locations[currentLocIdx].name;
+        NintendoMiiPresenter::DrawTextSimple(r, fontLarge, activeName, 54, 24, { 255, 255, 255, 255 });
+
+        std::string greetingLine = BuildGreetingBanner(currentWx.localHour, currentWx.localMinute);
+        NintendoMiiPresenter::DrawTextSimple(r, fontSmall, greetingLine, 56, 62, { 210, 240, 255, 255 });
+
+        char statusRight[128];
+        if (!currentWx.isOnline) {
+            NintendoMiiPresenter::DrawTextSimple(r, fontMedium, "OFFLINE", 1115, 42, { 255, 115, 115, 255 });
+        } else if (currentWx.fetchSuccess) {
+            std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s",
+                currentWx.tempF, currentWx.description.c_str());
+            NintendoMiiPresenter::DrawTextSimple(r, fontMedium, statusRight, 900, 42, { 255, 255, 255, 255 });
+        }
+
+        // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board
+        SDL_Rect boardPanel = { 32, 110, 1216, 334 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(r, boardPanel, { 28, 86, 175, 76 }, true, 20);
+        NintendoMiiPresenter::DrawTextSimple(r, fontSmall, "7-DAY FORECAST  (HIGH / LOW)", 54, 122, { 215, 242, 255, 255 });
+
+        int numDays = currentWx.daily.empty() ? 7 : static_cast<int>(currentWx.daily.size());
+        int cardW = 156, cardH = 266, gap = 14, startX = 52, cardY = 154;
+
+        for (int i = 0; i < numDays; i++) {
+            SDL_Rect cRect = { startX + i * (cardW + gap), cardY, cardW, cardH };
+            SDL_Color tint = (i == 0)
+                ? SDL_Color{ 52, 145, 235, 108 }
+                : SDL_Color{ 30, 96, 188, 82 };
+            NintendoMiiPresenter::DrawFrostedGlassCard(r, cRect, tint, true, 16);
+
+            int cardCx = cRect.x + cRect.w / 2;
+            if (i < static_cast<int>(currentWx.daily.size())) {
+                const auto& df = currentWx.daily[i];
+                NintendoMiiPresenter::DrawTextSimple(r, fontSmall, df.dayName, cardCx, cRect.y + 14, { 255, 255, 255, 255 }, true);
+                bool iconDay = (i == 0) ? currentWx.isDay : true;
+                NintendoMiiPresenter::DrawWeatherIcon(r, df.wmoCode, iconDay, cardCx, cRect.y + 92, 24);
+
+                char tempStr[32];
+                std::snprintf(tempStr, sizeof(tempStr), "%d / %d F", df.highF, df.lowF);
+                NintendoMiiPresenter::DrawTextSimple(r, fontMedium, tempStr, cardCx, cRect.y + 158, { 255, 255, 255, 255 }, true);
+                NintendoMiiPresenter::DrawTextSimple(r, fontTiny, ShortWMOLabel(df.wmoCode, iconDay), cardCx, cRect.y + 212, { 210, 238, 255, 255 }, true);
+            } else {
+                NintendoMiiPresenter::DrawTextSimple(r, fontSmall, "---", cardCx, cRect.y + 110, { 220, 235, 255, 255 }, true);
+            }
+        }
+
+        // 4. Bottom-Left See-Through Blue Glass Briefing Box
+        SDL_Rect briefingBox = { 32, 460, 954, 230 };
+        NintendoMiiPresenter::DrawFrostedGlassCard(r, briefingBox, { 24, 80, 168, 86 }, true, 20);
+        NintendoMiiPresenter::DrawTextSimple(r, fontSmall, "LIVE WEATHER BRIEFING", 56, 476, { 210, 240, 255, 255 });
+
+        SDL_Rect tickerClip = { 56, 510, briefingBox.w - 48, 44 };
+        SDL_RenderSetClipRect(r, &tickerClip);
+        NintendoMiiPresenter::DrawTextSimple(r, fontMedium, currentScript,
+            tickerClip.x - static_cast<int>(tickerScrollX), 516, { 255, 255, 255, 255 });
+        SDL_RenderSetClipRect(r, nullptr);
+
+        auto DrawButtonBadge = [&](int bx, int by, SDL_Color col, const char* letter, const char* label) {
+            SDL_SetRenderDrawColor(r, 255, 255, 255, 210);
+            NintendoMiiPresenter::DrawFilledCircle(r, bx, by, 14);
+            SDL_SetRenderDrawColor(r, col.r, col.g, col.b, 255);
+            NintendoMiiPresenter::DrawFilledCircle(r, bx, by, 13);
+            NintendoMiiPresenter::DrawTextSimple(r, fontTiny, letter, bx, by - 9, { 255, 255, 255, 255 }, true);
+            NintendoMiiPresenter::DrawTextSimple(r, fontSmall, label, bx + 22, by - 11, { 240, 248, 255, 255 });
+        };
+
+        if (wiimoteMode) {
+            // TV Wii Remote Prompt Layout: (A) Refresh  (1) ZIP  [-/+] Skip 10
+            DrawButtonBadge(70,  624, { 45, 165, 245, 255 }, "A", "Refresh");
+            DrawButtonBadge(235, 624, { 52, 185, 115, 255 }, "1", "ZIP");
+            NintendoMiiPresenter::DrawTextSimple(r, fontTiny,
+                "[+] D-Pad Location   [-/+] Skip 10   [HOME] Exit", 465, 615, { 205, 232, 255, 255 });
+        } else {
+            // GamePad / Pro Controller Layout: (A) Refresh  (Y) ZIP  [L/R] Skip 10
+            DrawButtonBadge(70,  624, { 45, 145, 235, 255 }, "A", "Refresh");
+            DrawButtonBadge(235, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
+            NintendoMiiPresenter::DrawTextSimple(r, fontTiny,
+                "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
+        }
+
+        if (zipErrorBannerTimer > 0.0f) {
+            Uint8 alpha = (zipErrorBannerTimer < 0.5f)
+                ? static_cast<Uint8>((zipErrorBannerTimer / 0.5f) * 210.0f)
+                : 210;
+            SDL_Rect errPill = { 56, 562, 430, 34 };
+            NintendoMiiPresenter::DrawRoundedFill(r, errPill, 14, { 165, 34, 48, alpha });
+            NintendoMiiPresenter::DrawRoundedOutline(r, errPill, 14, { 255, 165, 175, alpha });
+            SDL_SetRenderDrawColor(r, 255, 110, 120, alpha);
+            NintendoMiiPresenter::DrawFilledCircle(r, errPill.x + 18, errPill.y + 17, 5);
+            NintendoMiiPresenter::DrawTextSimple(r, fontSmall,
+                "Sorry, No Such ZIP Or Place Exists!", errPill.x + 32, errPill.y + 6, { 255, 245, 245, alpha });
+        }
+
+        // 5. Bottom-Right Mii Weatherman Box
+        SDL_Rect reporterBox = { 1004, 460, 244, 230 };
+        presenter.RenderReporterBox(r, fontSmall, reporterBox, mainAnchor);
+
+        // 6. Live Wii Remote IR Pointer Cursor on TV when pointing at the screen
+        if (wiimoteMode && showIRCursor) {
+            SDL_SetRenderDrawColor(r, 40, 195, 255, 230);
+            NintendoMiiPresenter::DrawFilledCircle(r, irX, irY, 10);
+            SDL_SetRenderDrawColor(r, 255, 255, 255, 255);
+            NintendoMiiPresenter::DrawFilledCircle(r, irX, irY, 6);
+        }
+
+        SDL_RenderPresent(r);
+    };
     Uint64 lastCounter = SDL_GetPerformanceCounter();
     while (WHBProcIsRunning()) {
         Uint64 now = SDL_GetPerformanceCounter();
@@ -493,9 +623,7 @@ int main(int argc, char** argv) {
         if (dt > 0.05f) dt = 0.05f;
         lastCounter = now;
 
-        // Continuously sync with the live Wii U hardware RTC clock (never resets on Refresh!)
         UpdateLiveCityClock();
-
         UpdateControllerRumble(dt);
         if (zipErrorBannerTimer > 0.0f) {
             zipErrorBannerTimer = std::max(0.0f, zipErrorBannerTimer - dt);
@@ -521,7 +649,7 @@ int main(int argc, char** argv) {
         } else if (input.btnA || (input.hasTouch && input.touchX >= 45 && input.touchX <= 200 && input.touchY >= 600 && input.touchY <= 650)) {
             TriggerForecastUpdate(true);
         } else if (input.btnY || (input.hasTouch && input.touchX >= 210 && input.touchX <= 340 && input.touchY >= 600 && input.touchY <= 650)) {
-            std::string query = ShowSleekGlassKeyboard(renderer, fontLarge, fontMedium, fontSmall,
+            std::string query = ShowSleekGlassKeyboard(tvRenderer, drcRenderer, fontLarge, fontMedium, fontSmall,
                 "Enter City Name or ZIP / Postal Code");
             if (!query.empty()) {
                 RunLoadingFrames("Searching Location...", 0.45f);
@@ -544,6 +672,18 @@ int main(int argc, char** argv) {
         presenter.isTalking = speaker.IsSpeaking();
         presenter.mouthOpen = speaker.IsMouthOpen();
         presenter.Update(dt);
+
+        // Update ticker scroll position once per frame before rendering both screens
+        int textW = 0;
+        if (fontMedium && !currentScript.empty()) {
+            TTF_SizeUTF8(fontMedium, currentScript.c_str(), &textW, nullptr);
+        }
+        if (textW > 906) {
+            tickerScrollX += 58.0f * dt;
+            if (tickerScrollX > static_cast<float>(textW + 80)) tickerScrollX = 0.0f;
+        } else {
+            tickerScrollX = 0.0f;
+        }
 
         // Smooth Time-of-Day Music Crossfade (Day: bgm.mp3 | Sunset: bgm2.mp3 | Night: bgm3.mp3)
         Mix_Music* desiredBgm = GetBgmForHour(currentWx.localHour);
@@ -579,111 +719,9 @@ int main(int argc, char** argv) {
             }
         }
 
-        // 1. Dynamic Time-of-Day Sky
-        presenter.RenderBackdrop(renderer, 1280, 720);
-
-        // 2. Top See-Through Blue-Tinted Glass Bar
-        SDL_Rect topBar = { 32, 16, 1216, 80 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, topBar, { 24, 78, 165, 86 }, true, 20);
-
-        std::string activeName = useCustomLoc ? customLocName : locations[currentLocIdx].name;
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontLarge, activeName, 54, 24, { 255, 255, 255, 255 });
-
-        std::string greetingLine = BuildGreetingBanner(currentWx.localHour, currentWx.localMinute);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, greetingLine, 56, 62, { 210, 240, 255, 255 });
-
-        char statusRight[128];
-        if (!currentWx.isOnline) {
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, "OFFLINE", 1115, 42, { 255, 115, 115, 255 });
-        } else if (currentWx.fetchSuccess) {
-            std::snprintf(statusRight, sizeof(statusRight), "Now: %.0f F  |  %s",
-                currentWx.tempF, currentWx.description.c_str());
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, statusRight, 900, 42, { 255, 255, 255, 255 });
-        }
-
-        // 3. See-Through Blue-Tinted Glass 7-Day Forecast Board
-        SDL_Rect boardPanel = { 32, 110, 1216, 334 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, boardPanel, { 28, 86, 175, 76 }, true, 20);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "7-DAY FORECAST  (HIGH / LOW)", 54, 122, { 215, 242, 255, 255 });
-        int numDays = currentWx.daily.empty() ? 7 : static_cast<int>(currentWx.daily.size());
-        int cardW = 156, cardH = 266, gap = 14, startX = 52, cardY = 154;
-
-        for (int i = 0; i < numDays; i++) {
-            SDL_Rect cRect = { startX + i * (cardW + gap), cardY, cardW, cardH };
-            SDL_Color tint = (i == 0)
-                ? SDL_Color{ 52, 145, 235, 108 }
-                : SDL_Color{ 30, 96, 188, 82 };
-            NintendoMiiPresenter::DrawFrostedGlassCard(renderer, cRect, tint, true, 16);
-
-            int cardCx = cRect.x + cRect.w / 2;
-            if (i < static_cast<int>(currentWx.daily.size())) {
-                const auto& df = currentWx.daily[i];
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, df.dayName, cardCx, cRect.y + 14, { 255, 255, 255, 255 }, true);
-                bool iconDay = (i == 0) ? currentWx.isDay : true;
-                NintendoMiiPresenter::DrawWeatherIcon(renderer, df.wmoCode, iconDay, cardCx, cRect.y + 92, 24);
-
-                char tempStr[32];
-                std::snprintf(tempStr, sizeof(tempStr), "%d / %d F", df.highF, df.lowF);
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, tempStr, cardCx, cRect.y + 158, { 255, 255, 255, 255 }, true);
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny, ShortWMOLabel(df.wmoCode, iconDay), cardCx, cRect.y + 212, { 210, 238, 255, 255 }, true);
-            } else {
-                NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "---", cardCx, cRect.y + 110, { 220, 235, 255, 255 }, true);
-            }
-        }
-
-        // 4. Bottom-Left See-Through Blue Glass Briefing Box
-        SDL_Rect briefingBox = { 32, 460, 954, 230 };
-        NintendoMiiPresenter::DrawFrostedGlassCard(renderer, briefingBox, { 24, 80, 168, 86 }, true, 20);
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, "LIVE WEATHER BRIEFING", 56, 476, { 210, 240, 255, 255 });
-
-        SDL_Rect tickerClip = { 56, 510, briefingBox.w - 48, 44 };
-        SDL_RenderSetClipRect(renderer, &tickerClip);
-        int textW = 0;
-        if (fontMedium && !currentScript.empty()) {
-            TTF_SizeUTF8(fontMedium, currentScript.c_str(), &textW, nullptr);
-        }
-        if (textW > tickerClip.w) {
-            tickerScrollX += 58.0f * dt;
-            if (tickerScrollX > static_cast<float>(textW + 80)) tickerScrollX = 0.0f;
-        } else {
-            tickerScrollX = 0.0f;
-        }
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontMedium, currentScript,
-            tickerClip.x - static_cast<int>(tickerScrollX), 516, { 255, 255, 255, 255 });
-        SDL_RenderSetClipRect(renderer, nullptr);
-
-        auto DrawButtonBadge = [&](int bx, int by, SDL_Color col, const char* letter, const char* label) {
-            NintendoMiiPresenter::DrawFilledCircle(renderer, bx, by, 14);
-            SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, 255);
-            NintendoMiiPresenter::DrawFilledCircle(renderer, bx, by, 13);
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny, letter, bx, by - 9, { 255, 255, 255, 255 }, true);
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall, label, bx + 22, by - 11, { 240, 248, 255, 255 });
-        };
-
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 210);
-        DrawButtonBadge(70,  624, { 45, 145, 235, 255 }, "A", "Refresh");
-        DrawButtonBadge(235, 624, { 230, 175, 35, 255 }, "Y", "ZIP");
-        if (zipErrorBannerTimer > 0.0f) {
-            Uint8 alpha = (zipErrorBannerTimer < 0.5f)
-                ? static_cast<Uint8>((zipErrorBannerTimer / 0.5f) * 210.0f)
-                : 210;
-            SDL_Rect errPill = { 56, 562, 430, 34 };
-            NintendoMiiPresenter::DrawRoundedFill(renderer, errPill, 14, { 165, 34, 48, alpha });
-            NintendoMiiPresenter::DrawRoundedOutline(renderer, errPill, 14, { 255, 165, 175, alpha });
-            SDL_SetRenderDrawColor(renderer, 255, 110, 120, alpha);
-            NintendoMiiPresenter::DrawFilledCircle(renderer, errPill.x + 18, errPill.y + 17, 5);
-            NintendoMiiPresenter::DrawTextSimple(renderer, fontSmall,
-                "Sorry, No Such ZIP Or Place Exists!", errPill.x + 32, errPill.y + 6, { 255, 245, 245, alpha });
-        }
-
-        NintendoMiiPresenter::DrawTextSimple(renderer, fontTiny,
-            "[D-Pad] Location   [L/R] Skip 10   [HOME] Exit", 475, 615, { 205, 232, 255, 255 });
-
-        // 5. Bottom-Right Mii Weatherman Box + Tempered Glass TODAY Desk + Steaming Mug
-        SDL_Rect reporterBox = { 1004, 460, 244, 230 };
-        presenter.RenderReporterBox(renderer, fontSmall, reporterBox, mainAnchor);
-
-        SDL_RenderPresent(renderer);
+        // Render TV (switches to Wii Remote controls when a Wii Remote is detected) & GamePad (always keeps GamePad/touch layout)
+        RenderForecastScene(tvRenderer, input.hasActiveWiimote, input.hasIR, input.irX, input.irY, dt);
+        RenderForecastScene(drcRenderer, false, false, 0, 0, dt);
     }
 
     speaker.Stop();
@@ -700,8 +738,10 @@ int main(int argc, char** argv) {
     Mix_CloseAudio();
     Mix_Quit();
     IMG_Quit();
-    SDL_DestroyRenderer(renderer);
-    SDL_DestroyWindow(window);
+    if (drcRenderer) SDL_DestroyRenderer(drcRenderer);
+    if (drcWindow)   SDL_DestroyWindow(drcWindow);
+    SDL_DestroyRenderer(tvRenderer);
+    SDL_DestroyWindow(tvWindow);
     SDL_Quit();
     curl_global_cleanup();
     ShutdownAllWiiUControllers();
