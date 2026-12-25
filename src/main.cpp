@@ -344,8 +344,8 @@ int main(int argc, char** argv) {
     SDL_RenderSetLogicalSize(tvRenderer, 1280, 720);
 
     SDL_Window* drcWindow = SDL_CreateWindow("MiiWeather DRC",
-        SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 854, 480, SDL_WINDOW_WIIU_DRC);
-    SDL_Renderer* drcRenderer = drcWindow
+        SDL_WINDOWPOS_CENTERED_DISPLAY(1), SDL_WINDOWPOS_CENTERED_DISPLAY(1), 854, 480, 0);
+
         ? SDL_CreateRenderer(drcWindow, -1, SDL_RENDERER_ACCELERATED)
         : nullptr;
     if (drcRenderer) {
