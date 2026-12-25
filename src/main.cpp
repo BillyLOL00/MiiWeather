@@ -345,11 +345,13 @@ int main(int argc, char** argv) {
 
     SDL_Window* drcWindow = SDL_CreateWindow("MiiWeather DRC",
         SDL_WINDOWPOS_CENTERED_DISPLAY(1), SDL_WINDOWPOS_CENTERED_DISPLAY(1), 854, 480, 0);
-
+    SDL_Renderer* drcRenderer = drcWindow
         ? SDL_CreateRenderer(drcWindow, -1, SDL_RENDERER_ACCELERATED)
         : nullptr;
     if (drcRenderer) {
         SDL_RenderSetLogicalSize(drcRenderer, 1280, 720);
+    }
+
     }
 
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
