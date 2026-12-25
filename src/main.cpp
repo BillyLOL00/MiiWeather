@@ -352,8 +352,6 @@ int main(int argc, char** argv) {
         SDL_RenderSetLogicalSize(drcRenderer, 1280, 720);
     }
 
-    }
-
     Mix_OpenAudio(48000, AUDIO_S16SYS, 2, 2048);
 
     auto loadBgmTrack = [](const char* filename) -> Mix_Music* {
